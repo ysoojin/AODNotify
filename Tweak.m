@@ -1,0 +1,92 @@
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <substrate.h>
+static NSMutableDictionary *pending;
+static __weak UIViewController *cover, *list;
+static UIStackView *strip;
+static __weak UIView *hiddenList;
+static CGFloat previousAlpha;
+static NSUInteger generation;
+static BOOL ready;
+static id Get(id obj, NSString *name) {
+ SEL s=NSSelectorFromString(name);
+ if (![obj respondsToSelector:s]) return nil;
+ NSMethodSignature *sig=[obj methodSignatureForSelector:s];
+ if (!sig || sig.numberOfArguments!=2 || sig.methodReturnType[0]!='@') return nil;
+ return ((id(*)(id,SEL))objc_msgSend)(obj,s);
+}
+static NSString *Str(id obj,NSString *name) { id v=Get(obj,name); return [v isKindOfClass:NSString.class]?v:nil; }
+static void Restore(void) { if(hiddenList){hiddenList.alpha=previousAlpha;hiddenList=nil;} }
+static UIImage *Icon(NSString *bundle) {
+ SEL s=NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
+ if ([UIImage respondsToSelector:s]) {
+ UIImage *i=((id(*)(id,SEL,id,int,CGFloat))objc_msgSend)(UIImage.class,s,bundle,2,UIScreen.mainScreen.scale);
+ if ([i isKindOfClass:UIImage.class]) return i;
+ }
+ return [UIImage systemImageNamed:@"app.fill"];
+}
+@interface ANTarget:NSObject
+-(void)tap:(UIButton *)sender;
+@end
+static ANTarget *target;
+@implementation ANTarget
+-(void)tap:(UIButton *)sender { (void)sender; Restore(); strip.hidden=YES; generation++; }
+@end
+static void Render(void) {
+ if (!ready || !cover.isViewLoaded || !cover.view.window || !list.isViewLoaded || ![list.view isDescendantOfView:cover.view] || !pending.count) {Restore();strip.hidden=YES;return;}
+ NSMutableOrderedSet *apps=[NSMutableOrderedSet orderedSet];
+ for (NSDictionary *entry in pending.allValues) {
+ if ([NSDate.date timeIntervalSince1970]-[entry[@"time"] doubleValue]<10){Restore();strip.hidden=YES;return;}
+ [apps addObject:entry[@"bundle"]];
+ }
+ if (!strip || strip.superview!=cover.view) {
+ [strip removeFromSuperview];strip=[[UIStackView alloc]init];strip.axis=UILayoutConstraintAxisHorizontal;strip.spacing=8;strip.alignment=UIStackViewAlignmentCenter;
+ strip.translatesAutoresizingMaskIntoConstraints=NO;[cover.view addSubview:strip];
+ [NSLayoutConstraint activateConstraints:@[[strip.centerXAnchor constraintEqualToAnchor:cover.view.centerXAnchor],[strip.bottomAnchor constraintEqualToAnchor:cover.view.safeAreaLayoutGuide.bottomAnchor constant:-105]]];
+ }
+ for(UIView *v in [strip.arrangedSubviews copy]){[strip removeArrangedSubview:v];[v removeFromSuperview];}
+ for(NSString *bundle in apps){
+ if(strip.arrangedSubviews.count>=7)break;
+ UIButton *b=[UIButton buttonWithType:UIButtonTypeCustom];b.accessibilityLabel=bundle;
+ [b setImage:Icon(bundle) forState:UIControlStateNormal];b.imageView.contentMode=UIViewContentModeScaleAspectFit;b.layer.cornerRadius=8;b.clipsToBounds=YES;
+ [NSLayoutConstraint activateConstraints:@[[b.widthAnchor constraintEqualToConstant:32],[b.heightAnchor constraintEqualToConstant:32]]];
+ [b addTarget:target action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];[strip addArrangedSubview:b];
+ }
+ strip.hidden=NO;[cover.view bringSubviewToFront:strip];
+ // First device test is non-destructive: keep the stock list visible.
+ NSLog(@"[AODNotify] rendered %lu apps",(unsigned long)apps.count);
+}
+static void Schedule(void){
+ NSUInteger g=++generation;Render();
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,10100000000LL),dispatch_get_main_queue(),^{if(g==generation)Render();});
+}
+static void Record(id r,BOOL remove){
+ NSString *key=Str(r,@"notificationIdentifier")?:Str(r,@"identifier")?:Str(r,@"notificationID");
+ NSString *bundle=Str(r,@"sectionIdentifier")?:Str(r,@"sectionID");
+ if(!key.length||(!remove&&!bundle.length))return;
+ dispatch_async(dispatch_get_main_queue(),^{if(remove)[pending removeObjectForKey:key];else pending[key]=@{@"bundle":bundle,@"time":@([NSDate.date timeIntervalSince1970])};Schedule();});
+}
+static void (*origInsert)(id,SEL,id),(*origRemove)(id,SEL,id),(*origAppear)(id,SEL,BOOL),(*origDisappear)(id,SEL,BOOL);
+static void Insert(id self,SEL cmd,id r){origInsert(self,cmd,r);dispatch_async(dispatch_get_main_queue(),^{list=self;});Record(r,NO);}
+static void Remove(id self,SEL cmd,id r){origRemove(self,cmd,r);Record(r,YES);}
+static void Appear(id self,SEL cmd,BOOL a){origAppear(self,cmd,a);cover=self;Schedule();}
+static void Disappear(id self,SEL cmd,BOOL a){if(cover==self){Restore();strip.hidden=YES;cover=nil;generation++;}origDisappear(self,cmd,a);}
+static BOOL Hook(Class c,SEL s,IMP replacement,IMP *original,char arg){
+ if(!c)return NO;Method m=class_getInstanceMethod(c,s);if(!m||method_getNumberOfArguments(m)!=3)return NO;
+ char ret[32]={0},a[32]={0};method_getReturnType(m,ret,sizeof(ret));method_getArgumentType(m,2,a,sizeof(a));
+ if(ret[0]!='v'||(arg=='B'?(a[0]!='B'&&a[0]!='c'):a[0]!=arg))return NO;
+ MSHookMessageEx(c,s,replacement,original);return *original!=NULL;
+}
+__attribute__((constructor)) static void Init(void){
+ @autoreleasepool{
+ if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
+ pending=[NSMutableDictionary new];target=[ANTarget new];
+ Class l=NSClassFromString(@"NCNotificationStructuredListViewController"),c=NSClassFromString(@"CSCoverSheetViewController");
+ BOOL a=Hook(l,NSSelectorFromString(@"insertNotificationRequest:"),(IMP)Insert,(IMP *)&origInsert,'@');
+ BOOL b=Hook(l,NSSelectorFromString(@"removeNotificationRequest:"),(IMP)Remove,(IMP *)&origRemove,'@');
+ BOOL d=Hook(c,@selector(viewDidAppear:),(IMP)Appear,(IMP *)&origAppear,'B');
+ BOOL e=Hook(c,@selector(viewDidDisappear:),(IMP)Disappear,(IMP *)&origDisappear,'B');
+ ready=a&&b&&d&&e;NSLog(@"[AODNotify] hooks %d %d %d %d",a,b,d,e);
+ }
+}
