@@ -98,7 +98,7 @@ static void NativeTrace(NSString *line){
  if(!nativeTrace)nativeTrace=[NSMutableArray array];
  if(nativeTrace.count>=12)[nativeTrace removeObjectAtIndex:0];
  [nativeTrace addObject:line];
- Diag([NSString stringWithFormat:@"v0.2.12 native test; tap hook=%d; default action hook=%d\n%@",tapProbe,defaultProbe,[nativeTrace componentsJoinedByString:@"\n"]]);
+ Diag([NSString stringWithFormat:@"v0.2.13 native test; tap hook=%d; default action hook=%d\n%@",tapProbe,defaultProbe,[nativeTrace componentsJoinedByString:@"\n"]]);
 }
 static void (*origDefaultAction)(id,SEL,BOOL);
 static void ObserveDefaultAction(id self,SEL cmd,BOOL arg){
@@ -115,31 +115,19 @@ static void ObserveStockTap(id self,SEL cmd,id arg){
  }
  origStockTap(self,cmd,arg);
 }
-static UITapGestureRecognizer *StockGesture(UIView *view,UIViewController *owner){
- for(UIView *v=view;v;v=v.superview){
-   UITapGestureRecognizer *found=nil;
-   for(UIGestureRecognizer *g in v.gestureRecognizers){
-     if([g isKindOfClass:UITapGestureRecognizer.class] && g.enabled && ((UITapGestureRecognizer *)g).numberOfTapsRequired==1){if(found)return nil;found=(UITapGestureRecognizer *)g;}
-   }
-   if(found)return found;
-   if(v==owner.view)break;
- }
- return nil;
-}
 static NSString *InvokeStockTap(UIView *view,UIViewController *owner){
- if(!owner||!view)return @"no matching CSNotificationViewController";
- SEL sel=NSSelectorFromString(@"_handleTapOnView:");
+ if(NativeTestMode())return @"native test mode active";
+ if(!owner||!view||!view.window)return @"no matching CSNotificationViewController";
+ // Use the default action observed during a real stock notification tap.
+ // Authentication and app routing remain with SpringBoard.
+ SEL sel=NSSelectorFromString(@"_executeDefaultAction:");
  NSMethodSignature *sig=[owner methodSignatureForSelector:sel];
- if(!sig||sig.numberOfArguments!=3||sig.methodReturnType[0]!='v'||[sig getArgumentTypeAtIndex:2][0]!='@')return @"native tap signature unavailable";
- id arg=nil;
- if(stockTapArgumentKind==1)arg=view;
- else if(stockTapArgumentKind==2)arg=StockGesture(view,owner);
+ if(!sig||sig.numberOfArguments!=3||sig.methodReturnType[0]!='v'||[sig getArgumentTypeAtIndex:2][0]!='B')return @"native default action signature unavailable";
  replayingStockTap=YES;
  @try {
-   if(!arg)return [view accessibilityActivate]?@"accessibility activation accepted":@"stock tap argument unavailable; native banner tap calibration needed";
-   ((void(*)(id,SEL,id))objc_msgSend)(owner,sel,arg);
-   return [NSString stringWithFormat:@"native _handleTapOnView: called; argument=%@",NSStringFromClass([arg class])];
- } @catch(NSException *e){return [NSString stringWithFormat:@"native tap exception: %@",e.name];}
+   ((void(*)(id,SEL,BOOL))objc_msgSend)(owner,sel,YES);
+   return @"native _executeDefaultAction: YES dispatched";
+ } @catch(NSException *e){return [NSString stringWithFormat:@"native default action exception: %@",e.name];}
  @finally {replayingStockTap=NO;}
 }
 @interface ANTarget:NSObject
@@ -251,7 +239,7 @@ static BOOL ObserveMethod(Class cls,SEL sel,IMP replacement,IMP *original,char a
 __attribute__((constructor)) static void Init(void){
  @autoreleasepool{
  if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
- Diag(@"SpringBoard loaded v0.2.12; no icon tap recorded");pending=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];matchedViews=[NSMapTable strongToWeakObjectsMapTable];target=[ANTarget new];
+ Diag(@"SpringBoard loaded v0.2.13; no icon tap recorded");pending=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];matchedViews=[NSMapTable strongToWeakObjectsMapTable];target=[ANTarget new];
  Class l=NSClassFromString(@"NCNotificationStructuredListViewController"),c=NSClassFromString(@"CSCoverSheetViewController");
  BOOL a=Hook(l,NSSelectorFromString(@"insertNotificationRequest:"),(IMP)Insert,(IMP *)&origInsert,'@');
  BOOL b=Hook(l,NSSelectorFromString(@"removeNotificationRequest:"),(IMP)Remove,(IMP *)&origRemove,'@');
@@ -263,7 +251,7 @@ __attribute__((constructor)) static void Init(void){
  tapProbe=ObserveMethod(stock,stockSel,(IMP)ObserveStockTap,(IMP *)&origStockTap,'@');
  defaultProbe=ObserveMethod(stock,NSSelectorFromString(@"_executeDefaultAction:"),(IMP)ObserveDefaultAction,(IMP *)&origDefaultAction,'B');
  if(NativeTestMode())NativeTrace(@"Native test active after respring; waiting for ordinary banner tap");
- else Diag([NSString stringWithFormat:@"SpringBoard loaded v0.2.12; tap hook=%d; default action hook=%d",tapProbe,defaultProbe]);
+ else Diag([NSString stringWithFormat:@"SpringBoard loaded v0.2.13; tap hook=%d; default action hook=%d",tapProbe,defaultProbe]);
  ready=a&&b&&d&&e; CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,PreferencesChanged,CFSTR("com.aodnotify.preferences.changed"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);NSLog(@"[AODNotify] hooks %d %d %d %d",a,b,d,e);
  }
 }
