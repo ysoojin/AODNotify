@@ -7,6 +7,8 @@ static __weak UIViewController *cover, *list;
 static UIStackView *strip;
 static NSMapTable<UIView *, NSNumber *> *hiddenCells;
 static BOOL revealed;
+static NSMapTable<NSString *, UIView *> *matchedViews;
+static void Schedule(void);
 static NSUInteger generation;
 static BOOL ready;
 static CGFloat Pref(NSString *key, CGFloat fallback, CGFloat lo, CGFloat hi) { CFPropertyListRef v=CFPreferencesCopyAppValue((__bridge CFStringRef)key, CFSTR("com.aodnotify.preferences")); if(!v)return fallback; id obj=CFBridgingRelease(v); return [obj respondsToSelector:@selector(doubleValue)] ? MIN(hi,MAX(lo,[obj doubleValue])) : fallback; }
@@ -41,7 +43,7 @@ static void HideCells(UIView *v, NSSet *apps){
    NSString *key=Str(request,@"notificationIdentifier")?:Str(request,@"identifier")?:Str(request,@"notificationID");
    if(bundle && key && [apps containsObject:bundle] && pending[key]){
      if(![hiddenCells objectForKey:v])[hiddenCells setObject:@(v.alpha) forKey:v];
-     v.alpha=0;return;
+     [matchedViews setObject:v forKey:key]; v.alpha=0;return;
    }
  }
  for(UIView *child in v.subviews)HideCells(child,apps);
@@ -70,6 +72,33 @@ static id FindNotificationController(UIViewController *vc,NSString *bundle,NSStr
  }
  return nil;
 }
+static UIView *FindShortLook(UIView *v){
+ if([NSStringFromClass(v.class) isEqualToString:@"NCNotificationShortLookView"])return v;
+ for(UIView *child in v.subviews){UIView *found=FindShortLook(child);if(found)return found;}
+ return nil;
+}
+static BOOL InvokeStockTap(UIView *matched,NSString *bundle,NSString *key){
+ UIView *shortLook=FindShortLook(matched);
+ if(!shortLook || !shortLook.window)return NO;
+ UITapGestureRecognizer *tap=nil;
+ for(UIGestureRecognizer *g in shortLook.gestureRecognizers){
+   if([g isKindOfClass:UITapGestureRecognizer.class] && g.enabled && ((UITapGestureRecognizer *)g).numberOfTapsRequired==1){tap=(UITapGestureRecognizer *)g;break;}
+ }
+ if(!tap)return NO;
+ // Use the existing view's stock tap handler only when its owning controller
+ // exposes the matching request and the exact expected Objective-C signature.
+ SEL sel=NSSelectorFromString(@"handleTapOnView:");
+ for(UIResponder *responder=shortLook.nextResponder;responder;responder=responder.nextResponder){
+   if(![responder isKindOfClass:UIViewController.class])continue;
+   if(!SameRequestApp(RequestForController(responder),bundle,key))continue;
+   if(![responder respondsToSelector:sel])continue;
+   NSMethodSignature *sig=[responder methodSignatureForSelector:sel];
+   if(!sig || sig.numberOfArguments!=3 || sig.methodReturnType[0]!='v' || [sig getArgumentTypeAtIndex:2][0]!='@')continue;
+   ((void(*)(id,SEL,id))objc_msgSend)(responder,sel,tap);
+   return YES;
+ }
+ return NO;
+}
 static BOOL InvokeStockDefaultAction(id controller){
  // This is the stock notification controller's user-action entry point, not a direct app launch.
  SEL action=NSSelectorFromString(@"_executeDefaultAction");
@@ -97,16 +126,20 @@ static ANTarget *target;
  Restore();
  if(!Pref(@"OpenApp",1,0,1) || !latest){revealed=YES;strip.hidden=YES;generation++;return;}
  // Let the original notification controller handle device authentication.
+ UIView *matched=[matchedViews objectForKey:latest];
  id controller=FindNotificationController(cover,bundle,latest);
- if(!controller || !InvokeStockDefaultAction(controller)){
+ BOOL invoked=InvokeStockTap(matched,bundle,latest);
+ if(!invoked && controller)invoked=InvokeStockDefaultAction(controller);
+ if(!invoked){
    NSLog(@"[AODNotify] Stock default action unavailable; notification restored");
-   // Keep the icon available on failure, and leave the original notification visible.
+   // Keep the original notification usable after a failed action.
+   revealed=YES; strip.hidden=YES; generation++;
    return;
  }
 }
 @end
 static void Render(void) {
- Restore();
+ Restore(); [matchedViews removeAllObjects];
  if (revealed || !Pref(@"Enabled",1,0,1) || !ready || !cover.isViewLoaded || !cover.view.window || !list.isViewLoaded || ![list.view isDescendantOfView:cover.view] || !pending.count) {Restore();strip.hidden=YES;return;}
  NSMutableOrderedSet *apps=[NSMutableOrderedSet orderedSet];
  for (NSDictionary *entry in pending.allValues) {
@@ -162,7 +195,7 @@ static BOOL Hook(Class c,SEL s,IMP replacement,IMP *original,char arg){
 __attribute__((constructor)) static void Init(void){
  @autoreleasepool{
  if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
- pending=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];target=[ANTarget new];
+ pending=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];matchedViews=[NSMapTable strongToWeakObjectsMapTable];target=[ANTarget new];
  Class l=NSClassFromString(@"NCNotificationStructuredListViewController"),c=NSClassFromString(@"CSCoverSheetViewController");
  BOOL a=Hook(l,NSSelectorFromString(@"insertNotificationRequest:"),(IMP)Insert,(IMP *)&origInsert,'@');
  BOOL b=Hook(l,NSSelectorFromString(@"removeNotificationRequest:"),(IMP)Remove,(IMP *)&origRemove,'@');

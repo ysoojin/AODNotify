@@ -1,6 +1,6 @@
 Package: com.ysoojin.aodnotify
 Name: AODNotify
-Version: 0.2.5
+Version: 0.2.6
 Architecture: iphoneos-arm64e
 Description: Experimental stock lock screen notification icon overlay
 Maintainer: AODNotify
