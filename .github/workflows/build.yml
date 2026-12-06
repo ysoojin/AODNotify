@@ -36,10 +36,10 @@ jobs:
           name: AODNotify-RootHide-DEB
           path: packages/*.deb
           if-no-files-found: error
-      - name: Publish experimental release
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(awk '/^Version: / {print $2}' control)
-          TAG="v${VERSION}-test.${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" packages/*.deb --target "$GITHUB_SHA" --title "AODNotify $TAG" --prerelease --notes "Experimental RootHide build with Settings position controls. Not device tested. Experimental matched notification hiding, on by default for new preferences. No list-container hiding. Settings files verified in package. Uses diagnosed stock tap handler; authentication and app launch require device testing."
+          TAG="v${VERSION}"
+          gh release create "$TAG" packages/*.deb --target "$GITHUB_SHA" --title "AODNotify $TAG" --notes "Regular RootHide release based on device-tested v0.2.13. Removes diagnostic UI, test mode, and probes. Retains stock notification action and Settings controls. This cleaned build requires device confirmation."
