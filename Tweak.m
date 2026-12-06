@@ -99,6 +99,18 @@ static BOOL InvokeStockTap(UIView *matched,NSString *bundle,NSString *key){
  }
  return NO;
 }
+static BOOL InvokeStockAccessibility(UIView *matched, NSString *bundle, NSString *key){
+ UIView *shortLook=FindShortLook(matched);
+ if(!shortLook || !shortLook.window)return NO;
+ for(UIResponder *owner=shortLook.nextResponder;owner;owner=owner.nextResponder){
+   if(![owner isKindOfClass:UIViewController.class])continue;
+   if(!SameRequestApp(RequestForController(owner),bundle,key))continue;
+   if([shortLook accessibilityActivate])return YES;
+   if([owner accessibilityActivate])return YES;
+   break;
+ }
+ return NO;
+}
 static BOOL InvokeStockDefaultAction(id controller){
  // This is the stock notification controller's user-action entry point, not a direct app launch.
  SEL action=NSSelectorFromString(@"_executeDefaultAction");
@@ -123,19 +135,14 @@ static ANTarget *target;
       latest=key;newest=[entry[@"time"] doubleValue];
    }
  }
- Restore();
- if(!Pref(@"OpenApp",1,0,1) || !latest){revealed=YES;strip.hidden=YES;generation++;return;}
+ if(!Pref(@"OpenApp",1,0,1) || !latest)return;
  // Let the original notification controller handle device authentication.
  UIView *matched=[matchedViews objectForKey:latest];
  id controller=FindNotificationController(cover,bundle,latest);
- BOOL invoked=InvokeStockTap(matched,bundle,latest);
+ BOOL invoked=InvokeStockAccessibility(matched,bundle,latest);
  if(!invoked && controller)invoked=InvokeStockDefaultAction(controller);
- if(!invoked){
-   NSLog(@"[AODNotify] Stock default action unavailable; notification restored");
-   // Keep the original notification usable after a failed action.
-   revealed=YES; strip.hidden=YES; generation++;
-   return;
- }
+ if(!invoked)invoked=InvokeStockTap(matched,bundle,latest);
+ NSLog(@"[AODNotify] icon activation %@ (matched=%d controller=%d)",invoked?@"dispatched":@"unavailable",matched!=nil,controller!=nil);
 }
 @end
 static void Render(void) {
