@@ -5,8 +5,8 @@
 static NSMutableDictionary *pending;
 static __weak UIViewController *cover, *list;
 static UIStackView *strip;
-static __weak UIView *hiddenList;
-static CGFloat previousAlpha;
+static NSMapTable<UIView *, NSNumber *> *hiddenCells;
+static BOOL revealed;
 static NSUInteger generation;
 static BOOL ready;
 static CGFloat Pref(NSString *key, CGFloat fallback, CGFloat lo, CGFloat hi) { CFPropertyListRef v=CFPreferencesCopyAppValue((__bridge CFStringRef)key, CFSTR("com.aodnotify.preferences")); if(!v)return fallback; id obj=CFBridgingRelease(v); return [obj respondsToSelector:@selector(doubleValue)] ? MIN(hi,MAX(lo,[obj doubleValue])) : fallback; }
@@ -19,7 +19,32 @@ static id Get(id obj, NSString *name) {
  return ((id(*)(id,SEL))objc_msgSend)(obj,s);
 }
 static NSString *Str(id obj,NSString *name) { id v=Get(obj,name); return [v isKindOfClass:NSString.class]?v:nil; }
-static void Restore(void) { if(hiddenList){hiddenList.alpha=previousAlpha;hiddenList=nil;} }
+static void Restore(void) {
+ for(UIView *v in hiddenCells.keyEnumerator.allObjects){NSNumber *alpha=[hiddenCells objectForKey:v];if(alpha)v.alpha=alpha.doubleValue;}
+ [hiddenCells removeAllObjects];
+}
+static BOOL VisibleStrip(void){
+ if(!strip || strip.hidden || !strip.window || !strip.arrangedSubviews.count || CGRectIsEmpty(strip.bounds))return NO;
+ CGRect r=[strip convertRect:strip.bounds toView:strip.window];
+ if(!CGRectContainsRect(strip.window.bounds,r))return NO;
+ for(UIView *v=strip;v;v=v.superview){if(v.hidden||v.alpha<0.05)return NO;}
+ return YES;
+}
+static void HideCells(UIView *v, NSSet *apps){
+ if(!v || v==strip)return;
+ // Match only actual notification collection cells, and only if their request is identifiable.
+ if([v isKindOfClass:UICollectionViewCell.class] && [NSStringFromClass(v.class) hasPrefix:@"NC"]){
+   id request=Get(v,@"notificationRequest");
+   if(!request)request=Get(Get(v,@"contentViewController"),@"notificationRequest");
+   NSString *bundle=Str(request,@"sectionIdentifier")?:Str(request,@"sectionID");
+   NSString *key=Str(request,@"notificationIdentifier")?:Str(request,@"identifier")?:Str(request,@"notificationID");
+   if(bundle && key && [apps containsObject:bundle] && pending[key]){
+     if(![hiddenCells objectForKey:v])[hiddenCells setObject:@(v.alpha) forKey:v];
+     v.alpha=0;return;
+   }
+ }
+ for(UIView *child in v.subviews)HideCells(child,apps);
+}
 static UIImage *Icon(NSString *bundle) {
  SEL s=NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
  if ([UIImage respondsToSelector:s]) {
@@ -33,10 +58,11 @@ static UIImage *Icon(NSString *bundle) {
 @end
 static ANTarget *target;
 @implementation ANTarget
--(void)tap:(UIButton *)sender { (void)sender; Restore(); strip.hidden=YES; generation++; }
+-(void)tap:(UIButton *)sender { (void)sender; revealed=YES; Restore(); strip.hidden=YES; generation++; }
 @end
 static void Render(void) {
- if (!Pref(@"Enabled",1,0,1) || !ready || !cover.isViewLoaded || !cover.view.window || !list.isViewLoaded || ![list.view isDescendantOfView:cover.view] || !pending.count) {Restore();strip.hidden=YES;return;}
+ Restore();
+ if (revealed || !Pref(@"Enabled",1,0,1) || !ready || !cover.isViewLoaded || !cover.view.window || !list.isViewLoaded || ![list.view isDescendantOfView:cover.view] || !pending.count) {Restore();strip.hidden=YES;return;}
  NSMutableOrderedSet *apps=[NSMutableOrderedSet orderedSet];
  for (NSDictionary *entry in pending.allValues) {
  if ([NSDate.date timeIntervalSince1970]-[entry[@"time"] doubleValue]<Pref(@"Delay",10,1,60)){Restore();strip.hidden=YES;return;}
@@ -57,11 +83,12 @@ static void Render(void) {
  [b addTarget:target action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];[strip addArrangedSubview:b];
  }
  strip.hidden=NO;[cover.view bringSubviewToFront:strip];
- // Hide only the notification list, never delete notification requests.
- UIView *notificationView=list.view;
- if(notificationView!=cover.view && ![strip isDescendantOfView:notificationView] && strip.arrangedSubviews.count){
- if(hiddenList!=notificationView){Restore();hiddenList=notificationView;previousAlpha=notificationView.alpha;}
- notificationView.alpha=0;
+ // Never hide the list container. Only hide matched cells when the icon strip is actually laid out.
+ [cover.view layoutIfNeeded];
+ if(VisibleStrip() && Pref(@"HideBanners",0,0,1)){
+   NSMutableSet *shown=[NSMutableSet set];
+   for(UIView *b in strip.arrangedSubviews)if(b.accessibilityLabel)[shown addObject:b.accessibilityLabel];
+   HideCells(list.view,shown);
  }
  NSLog(@"[AODNotify] rendered %lu apps",(unsigned long)apps.count);
 }
@@ -74,14 +101,12 @@ static void Record(id r,BOOL remove){
  NSString *key=Str(r,@"notificationIdentifier")?:Str(r,@"identifier")?:Str(r,@"notificationID");
  NSString *bundle=Str(r,@"sectionIdentifier")?:Str(r,@"sectionID");
  if(!key.length||(!remove&&!bundle.length))return;
- dispatch_async(dispatch_get_main_queue(),^{if(remove)[pending removeObjectForKey:key];else pending[key]=@{@"bundle":bundle,@"time":@([NSDate.date timeIntervalSince1970])};Schedule();});
+ dispatch_async(dispatch_get_main_queue(),^{if(remove)[pending removeObjectForKey:key];else {revealed=NO;pending[key]=@{@"bundle":bundle,@"time":@([NSDate.date timeIntervalSince1970])};}Schedule();});
 }
-static void (*origLayout)(id,SEL);
-static void Layout(id self,SEL cmd){origLayout(self,cmd);if(hiddenList==[self view] && !strip.hidden && strip.superview) hiddenList.alpha=0;}
 static void (*origInsert)(id,SEL,id),(*origRemove)(id,SEL,id),(*origAppear)(id,SEL,BOOL),(*origDisappear)(id,SEL,BOOL);
 static void Insert(id self,SEL cmd,id r){origInsert(self,cmd,r);dispatch_async(dispatch_get_main_queue(),^{list=self;});Record(r,NO);}
 static void Remove(id self,SEL cmd,id r){origRemove(self,cmd,r);Record(r,YES);}
-static void Appear(id self,SEL cmd,BOOL a){origAppear(self,cmd,a);cover=self;Schedule();}
+static void Appear(id self,SEL cmd,BOOL a){origAppear(self,cmd,a);cover=self;revealed=NO;Schedule();}
 static void Disappear(id self,SEL cmd,BOOL a){if(cover==self){Restore();strip.hidden=YES;cover=nil;generation++;}origDisappear(self,cmd,a);}
 static BOOL Hook(Class c,SEL s,IMP replacement,IMP *original,char arg){
  if(!c)return NO;Method m=class_getInstanceMethod(c,s);if(!m||method_getNumberOfArguments(m)!=3)return NO;
@@ -92,13 +117,12 @@ static BOOL Hook(Class c,SEL s,IMP replacement,IMP *original,char arg){
 __attribute__((constructor)) static void Init(void){
  @autoreleasepool{
  if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
- pending=[NSMutableDictionary new];target=[ANTarget new];
+ pending=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];target=[ANTarget new];
  Class l=NSClassFromString(@"NCNotificationStructuredListViewController"),c=NSClassFromString(@"CSCoverSheetViewController");
  BOOL a=Hook(l,NSSelectorFromString(@"insertNotificationRequest:"),(IMP)Insert,(IMP *)&origInsert,'@');
  BOOL b=Hook(l,NSSelectorFromString(@"removeNotificationRequest:"),(IMP)Remove,(IMP *)&origRemove,'@');
  BOOL d=Hook(c,@selector(viewDidAppear:),(IMP)Appear,(IMP *)&origAppear,'B');
  BOOL e=Hook(c,@selector(viewDidDisappear:),(IMP)Disappear,(IMP *)&origDisappear,'B');
- Method layoutMethod=class_getInstanceMethod(l,@selector(viewDidLayoutSubviews)); if(layoutMethod && method_getNumberOfArguments(layoutMethod)==2){MSHookMessageEx(l,@selector(viewDidLayoutSubviews),(IMP)Layout,(IMP *)&origLayout);}
  ready=a&&b&&d&&e; CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,PreferencesChanged,CFSTR("com.aodnotify.preferences.changed"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);NSLog(@"[AODNotify] hooks %d %d %d %d",a,b,d,e);
  }
 }
