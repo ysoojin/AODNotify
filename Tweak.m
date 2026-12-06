@@ -12,6 +12,25 @@ static NSMapTable<NSString *, UIView *> *matchedViews;
 static void Schedule(void);
 static NSUInteger generation;
 static BOOL ready;
+static void Diag(NSString *message){
+ CFPreferencesSetAppValue(CFSTR("LastDiagnostic"),(__bridge CFStringRef)message,CFSTR("com.aodnotify.preferences"));
+ CFPreferencesAppSynchronize(CFSTR("com.aodnotify.preferences"));
+ NSLog(@"[AODNotify] %@",message);
+}
+static NSString *DescribeActions(id obj){
+ if(!obj)return @"none";
+ NSMutableOrderedSet *names=[NSMutableOrderedSet orderedSet];
+ for(Class c=[obj class];c && c!=NSObject.class;c=class_getSuperclass(c)){
+ unsigned int n=0;Method *m=class_copyMethodList(c,&n);
+ for(unsigned int i=0;i<n;i++){
+ NSString *name=NSStringFromSelector(method_getName(m[i]));NSString *lower=name.lowercaseString;
+ if([lower containsString:@"defaultaction"]||[lower containsString:@"handletap"]||[lower containsString:@"didselect"]||[lower containsString:@"accessibilityactivate"]||[lower containsString:@"executenotificationaction"]){
+ if(names.count<40)[names addObject:[NSString stringWithFormat:@"%@ %s",name,method_getTypeEncoding(m[i])]];
+ }}free(m);
+ if(c==UIView.class || c==UIViewController.class)break;
+ }
+ return [NSString stringWithFormat:@"%@ [%@]",NSStringFromClass([obj class]),[names.array componentsJoinedByString:@", "]];
+}
 static CGFloat Pref(NSString *key, CGFloat fallback, CGFloat lo, CGFloat hi) { CFPropertyListRef v=CFPreferencesCopyAppValue((__bridge CFStringRef)key, CFSTR("com.aodnotify.preferences")); if(!v)return fallback; id obj=CFBridgingRelease(v); return [obj respondsToSelector:@selector(doubleValue)] ? MIN(hi,MAX(lo,[obj doubleValue])) : fallback; }
 static NSLayoutConstraint *horizontal, *vertical;
 static id Get(id obj, NSString *name) {
@@ -123,12 +142,14 @@ static BOOL InvokeStockDefaultAction(id controller){
  return YES;
 }
 @interface ANTarget:NSObject
+-(void)touchDown:(UIButton *)sender;
 -(void)tap:(UIButton *)sender;
 @end
 static ANTarget *target;
 @implementation ANTarget
+-(void)touchDown:(UIButton *)sender { (void)sender; Diag(@"Touch down received; waiting for touch up"); }
 -(void)tap:(UIButton *)sender {
- if(!sender || !VisibleStrip() || !cover.view.window)return;
+ if(!sender || !VisibleStrip() || !cover.view.window){Diag(@"Touch up received; overlay visibility guard failed");return;}
  NSString *bundle=sender.accessibilityLabel;
  NSString *latest=nil; double newest=-1;
  for(NSString *key in pending){
@@ -137,14 +158,19 @@ static ANTarget *target;
       latest=key;newest=[entry[@"time"] doubleValue];
    }
  }
- if(!Pref(@"OpenApp",1,0,1) || !latest)return;
+ if(!Pref(@"OpenApp",1,0,1) || !latest){Diag(@"Touch up received; app opening disabled or no matching request");return;}
  // Let the original notification controller handle device authentication.
  UIView *matched=[matchedViews objectForKey:latest];
  id controller=FindNotificationController(cover,bundle,latest);
  BOOL invoked=InvokeStockAccessibility(matched,bundle,latest);
  if(!invoked && controller)invoked=InvokeStockDefaultAction(controller);
  if(!invoked)invoked=InvokeStockTap(matched,bundle,latest);
- NSLog(@"[AODNotify] icon activation %@ (matched=%d controller=%d)",invoked?@"dispatched":@"unavailable",matched!=nil,controller!=nil);
+ NSMutableArray *chain=[NSMutableArray array];
+ UIView *shortLook=FindShortLook(matched);
+ for(UIResponder *o=shortLook?:matched;o && chain.count<10;o=o.nextResponder){
+ if([o isKindOfClass:UIViewController.class] || o==shortLook || o==matched)[chain addObject:DescribeActions(o)];
+ }
+ Diag([NSString stringWithFormat:@"Touch up received; dispatched=%d; matched=%@; controller=%@; responder chain=%@",invoked,matched?NSStringFromClass(matched.class):@"none",DescribeActions(controller),[chain componentsJoinedByString:@" | "]]);
 }
 @end
 static void Render(void) {
@@ -169,9 +195,9 @@ static void Render(void) {
  UIButton *b=[UIButton buttonWithType:UIButtonTypeCustom];b.accessibilityLabel=bundle;
  [b setImage:image forState:UIControlStateNormal];b.imageView.contentMode=UIViewContentModeScaleAspectFit;b.layer.cornerRadius=8;b.clipsToBounds=YES;
  [NSLayoutConstraint activateConstraints:@[[b.widthAnchor constraintEqualToConstant:iconSize],[b.heightAnchor constraintEqualToConstant:iconSize]]];
- [b addTarget:target action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];[strip addArrangedSubview:b];
+ [b addTarget:target action:@selector(touchDown:) forControlEvents:UIControlEventTouchDown];[b addTarget:target action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];[strip addArrangedSubview:b];
  }
- strip.alpha=1;strip.hidden=NO;[cover.view bringSubviewToFront:strip];
+ strip.userInteractionEnabled=YES;strip.alpha=1;strip.hidden=NO;[cover.view bringSubviewToFront:strip];
  // Never hide the list container. Only hide matched cells when the icon strip is actually laid out.
  [cover.view layoutIfNeeded];
  // Defer hiding until the overlay has completed a layout pass.
@@ -216,7 +242,7 @@ static BOOL Hook(Class c,SEL s,IMP replacement,IMP *original,char arg){
 __attribute__((constructor)) static void Init(void){
  @autoreleasepool{
  if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
- pending=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];matchedViews=[NSMapTable strongToWeakObjectsMapTable];target=[ANTarget new];
+ Diag(@"SpringBoard loaded v0.2.9; no icon tap recorded");pending=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];matchedViews=[NSMapTable strongToWeakObjectsMapTable];target=[ANTarget new];
  Class l=NSClassFromString(@"NCNotificationStructuredListViewController"),c=NSClassFromString(@"CSCoverSheetViewController");
  BOOL a=Hook(l,NSSelectorFromString(@"insertNotificationRequest:"),(IMP)Insert,(IMP *)&origInsert,'@');
  BOOL b=Hook(l,NSSelectorFromString(@"removeNotificationRequest:"),(IMP)Remove,(IMP *)&origRemove,'@');
