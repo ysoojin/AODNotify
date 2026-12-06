@@ -1,0 +1,33 @@
+name: Build and release RootHide DEB
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: brew install ldid xz make
+      - name: Set up RootHide Theos
+        run: |
+          git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          mkdir -p "$HOME/theos/sdks"
+          ln -s "$(xcrun --sdk iphoneos --show-sdk-path)" "$HOME/theos/sdks/iPhoneOS$(xcrun --sdk iphoneos --show-sdk-version).sdk"
+      - name: Build package
+        run: gmake package FINALPACKAGE=1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AODNotify-RootHide-DEB
+          path: packages/*.deb
+          if-no-files-found: error
+      - name: Publish experimental release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v0.1.0-test.${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" packages/*.deb --target "$GITHUB_SHA" --title "AODNotify $TAG" --prerelease --notes "Experimental RootHide build. Not device tested. Stock notifications remain visible; direct app launch is not implemented."
