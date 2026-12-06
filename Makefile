@@ -8,3 +8,6 @@ AODNotify_FILES = Tweak.m
 AODNotify_CFLAGS = -fobjc-arc
 AODNotify_FRAMEWORKS = UIKit Foundation
 include $(THEOS_MAKE_PATH)/tweak.mk
+
+SUBPROJECTS += preferences
+include $(THEOS_MAKE_PATH)/aggregate.mk

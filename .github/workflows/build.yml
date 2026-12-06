@@ -29,5 +29,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v0.1.0-test.${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" packages/*.deb --target "$GITHUB_SHA" --title "AODNotify $TAG" --prerelease --notes "Experimental RootHide build. Not device tested. Stock notifications remain visible; direct app launch is not implemented."
+          TAG="v0.2.0-test.${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" packages/*.deb --target "$GITHUB_SHA" --title "AODNotify $TAG" --prerelease --notes "Experimental RootHide build with Settings position controls. Not device tested. Stock notifications remain visible; direct app launch is not implemented."

@@ -9,6 +9,8 @@ static __weak UIView *hiddenList;
 static CGFloat previousAlpha;
 static NSUInteger generation;
 static BOOL ready;
+static CGFloat Pref(NSString *key, CGFloat fallback, CGFloat lo, CGFloat hi) { CFPropertyListRef v=CFPreferencesCopyAppValue((__bridge CFStringRef)key, CFSTR("com.aodnotify.preferences")); if(!v)return fallback; id obj=CFBridgingRelease(v); return [obj respondsToSelector:@selector(doubleValue)] ? MIN(hi,MAX(lo,[obj doubleValue])) : fallback; }
+static NSLayoutConstraint *horizontal, *vertical;
 static id Get(id obj, NSString *name) {
  SEL s=NSSelectorFromString(name);
  if (![obj respondsToSelector:s]) return nil;
@@ -34,23 +36,24 @@ static ANTarget *target;
 -(void)tap:(UIButton *)sender { (void)sender; Restore(); strip.hidden=YES; generation++; }
 @end
 static void Render(void) {
- if (!ready || !cover.isViewLoaded || !cover.view.window || !list.isViewLoaded || ![list.view isDescendantOfView:cover.view] || !pending.count) {Restore();strip.hidden=YES;return;}
+ if (!Pref(@"Enabled",1,0,1) || !ready || !cover.isViewLoaded || !cover.view.window || !list.isViewLoaded || ![list.view isDescendantOfView:cover.view] || !pending.count) {Restore();strip.hidden=YES;return;}
  NSMutableOrderedSet *apps=[NSMutableOrderedSet orderedSet];
  for (NSDictionary *entry in pending.allValues) {
- if ([NSDate.date timeIntervalSince1970]-[entry[@"time"] doubleValue]<10){Restore();strip.hidden=YES;return;}
+ if ([NSDate.date timeIntervalSince1970]-[entry[@"time"] doubleValue]<Pref(@"Delay",10,1,60)){Restore();strip.hidden=YES;return;}
  [apps addObject:entry[@"bundle"]];
  }
  if (!strip || strip.superview!=cover.view) {
  [strip removeFromSuperview];strip=[[UIStackView alloc]init];strip.axis=UILayoutConstraintAxisHorizontal;strip.spacing=8;strip.alignment=UIStackViewAlignmentCenter;
  strip.translatesAutoresizingMaskIntoConstraints=NO;[cover.view addSubview:strip];
- [NSLayoutConstraint activateConstraints:@[[strip.centerXAnchor constraintEqualToAnchor:cover.view.centerXAnchor],[strip.bottomAnchor constraintEqualToAnchor:cover.view.safeAreaLayoutGuide.bottomAnchor constant:-105]]];
+ horizontal=[strip.centerXAnchor constraintEqualToAnchor:cover.view.centerXAnchor]; vertical=[strip.bottomAnchor constraintEqualToAnchor:cover.view.safeAreaLayoutGuide.bottomAnchor]; [NSLayoutConstraint activateConstraints:@[horizontal,vertical]];
  }
+ horizontal.constant=Pref(@"X",0,-150,150); vertical.constant=-Pref(@"Y",105,20,650); CGFloat iconSize=Pref(@"Size",32,16,48); strip.spacing=Pref(@"Spacing",8,2,20);
  for(UIView *v in [strip.arrangedSubviews copy]){[strip removeArrangedSubview:v];[v removeFromSuperview];}
  for(NSString *bundle in apps){
  if(strip.arrangedSubviews.count>=7)break;
  UIButton *b=[UIButton buttonWithType:UIButtonTypeCustom];b.accessibilityLabel=bundle;
  [b setImage:Icon(bundle) forState:UIControlStateNormal];b.imageView.contentMode=UIViewContentModeScaleAspectFit;b.layer.cornerRadius=8;b.clipsToBounds=YES;
- [NSLayoutConstraint activateConstraints:@[[b.widthAnchor constraintEqualToConstant:32],[b.heightAnchor constraintEqualToConstant:32]]];
+ [NSLayoutConstraint activateConstraints:@[[b.widthAnchor constraintEqualToConstant:iconSize],[b.heightAnchor constraintEqualToConstant:iconSize]]];
  [b addTarget:target action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];[strip addArrangedSubview:b];
  }
  strip.hidden=NO;[cover.view bringSubviewToFront:strip];
@@ -59,8 +62,9 @@ static void Render(void) {
 }
 static void Schedule(void){
  NSUInteger g=++generation;Render();
- dispatch_after(dispatch_time(DISPATCH_TIME_NOW,10100000000LL),dispatch_get_main_queue(),^{if(g==generation)Render();});
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)((Pref(@"Delay",10,1,60)+0.1)*NSEC_PER_SEC)),dispatch_get_main_queue(),^{if(g==generation)Render();});
 }
+static void PreferencesChanged(CFNotificationCenterRef c,void *o,CFStringRef n,const void *obj,CFDictionaryRef u){ dispatch_async(dispatch_get_main_queue(),^{CFPreferencesAppSynchronize(CFSTR("com.aodnotify.preferences"));Schedule();}); }
 static void Record(id r,BOOL remove){
  NSString *key=Str(r,@"notificationIdentifier")?:Str(r,@"identifier")?:Str(r,@"notificationID");
  NSString *bundle=Str(r,@"sectionIdentifier")?:Str(r,@"sectionID");
@@ -87,6 +91,6 @@ __attribute__((constructor)) static void Init(void){
  BOOL b=Hook(l,NSSelectorFromString(@"removeNotificationRequest:"),(IMP)Remove,(IMP *)&origRemove,'@');
  BOOL d=Hook(c,@selector(viewDidAppear:),(IMP)Appear,(IMP *)&origAppear,'B');
  BOOL e=Hook(c,@selector(viewDidDisappear:),(IMP)Disappear,(IMP *)&origDisappear,'B');
- ready=a&&b&&d&&e;NSLog(@"[AODNotify] hooks %d %d %d %d",a,b,d,e);
+ ready=a&&b&&d&&e; CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,PreferencesChanged,CFSTR("com.aodnotify.preferences.changed"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);NSLog(@"[AODNotify] hooks %d %d %d %d",a,b,d,e);
  }
 }

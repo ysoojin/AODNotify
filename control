@@ -1,9 +1,9 @@
 Package: com.aodnotify.experimental
 Name: AODNotify
-Version: 0.1.0
+Version: 0.2.0
 Architecture: iphoneos-arm64e
 Description: Experimental stock lock screen notification icon overlay
 Maintainer: AODNotify
 Author: AODNotify
 Section: Tweaks
-Depends: mobilesubstrate, firmware (>= 17.0), firmware (<< 17.1)
+Depends: mobilesubstrate, preferenceloader, firmware (>= 17.0), firmware (<< 17.1)

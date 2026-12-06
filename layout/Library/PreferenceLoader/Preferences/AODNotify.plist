@@ -1,0 +1,1 @@
+{ entry = { bundle = AODNotifyPrefs; cell = PSLinkCell; label = AODNotify; detail = ANRootListController; isController = 1; }; }
