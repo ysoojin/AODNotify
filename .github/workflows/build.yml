@@ -42,4 +42,4 @@ jobs:
         run: |
           VERSION=$(awk '/^Version: / {print $2}' control)
           TAG="v${VERSION}-test.${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" packages/*.deb --target "$GITHUB_SHA" --title "AODNotify $TAG" --prerelease --notes "Experimental RootHide build with Settings position controls. Not device tested. Experimental matched notification hiding, on by default for new preferences. No list-container hiding. Settings files verified in package. Adds local icon touch diagnostics; native notification activation remains experimental."
+          gh release create "$TAG" packages/*.deb --target "$GITHUB_SHA" --title "AODNotify $TAG" --prerelease --notes "Experimental RootHide build with Settings position controls. Not device tested. Experimental matched notification hiding, on by default for new preferences. No list-container hiding. Settings files verified in package. Adds selectable diagnostic screen and local diagnostic file fallback; native notification activation remains experimental."

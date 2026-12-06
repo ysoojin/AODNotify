@@ -15,6 +15,7 @@ static BOOL ready;
 static void Diag(NSString *message){
  CFPreferencesSetAppValue(CFSTR("LastDiagnostic"),(__bridge CFStringRef)message,CFSTR("com.aodnotify.preferences"));
  CFPreferencesAppSynchronize(CFSTR("com.aodnotify.preferences"));
+ [message writeToFile:@"/var/mobile/Library/Preferences/com.aodnotify.diagnostic.txt" atomically:YES encoding:NSUTF8StringEncoding error:NULL];
  NSLog(@"[AODNotify] %@",message);
 }
 static NSString *DescribeActions(id obj){
@@ -242,7 +243,7 @@ static BOOL Hook(Class c,SEL s,IMP replacement,IMP *original,char arg){
 __attribute__((constructor)) static void Init(void){
  @autoreleasepool{
  if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
- Diag(@"SpringBoard loaded v0.2.9; no icon tap recorded");pending=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];matchedViews=[NSMapTable strongToWeakObjectsMapTable];target=[ANTarget new];
+ Diag(@"SpringBoard loaded v0.2.10; no icon tap recorded");pending=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];matchedViews=[NSMapTable strongToWeakObjectsMapTable];target=[ANTarget new];
  Class l=NSClassFromString(@"NCNotificationStructuredListViewController"),c=NSClassFromString(@"CSCoverSheetViewController");
  BOOL a=Hook(l,NSSelectorFromString(@"insertNotificationRequest:"),(IMP)Insert,(IMP *)&origInsert,'@');
  BOOL b=Hook(l,NSSelectorFromString(@"removeNotificationRequest:"),(IMP)Remove,(IMP *)&origRemove,'@');
