@@ -33,9 +33,10 @@ static BOOL VisibleStrip(void){
 static void HideCells(UIView *v, NSSet *apps){
  if(!v || v==strip)return;
  // Match only actual notification collection cells, and only if their request is identifiable.
- if([v isKindOfClass:UICollectionViewCell.class] && [NSStringFromClass(v.class) hasPrefix:@"NC"]){
+ if(([v isKindOfClass:UICollectionViewCell.class] && [NSStringFromClass(v.class) hasPrefix:@"NC"]) || [NSStringFromClass(v.class) isEqualToString:@"NCNotificationShortLookView"]){
    id request=Get(v,@"notificationRequest");
    if(!request)request=Get(Get(v,@"contentViewController"),@"notificationRequest");
+   if(!request){ UIResponder *responder=v.nextResponder; for(NSUInteger i=0;responder && i<8;i++,responder=responder.nextResponder){if([responder isKindOfClass:UIViewController.class]){request=Get(responder,@"notificationRequest");if(request)break;}} }
    NSString *bundle=Str(request,@"sectionIdentifier")?:Str(request,@"sectionID");
    NSString *key=Str(request,@"notificationIdentifier")?:Str(request,@"identifier")?:Str(request,@"notificationID");
    if(bundle && key && [apps containsObject:bundle] && pending[key]){
@@ -63,7 +64,7 @@ static BOOL SameRequestApp(id request,NSString *bundle,NSString *key){
 }
 static id FindNotificationController(UIViewController *vc,NSString *bundle,NSString *key){
  if(!vc)return nil;
- if([NSStringFromClass(vc.class) hasPrefix:@"NC"] && SameRequestApp(RequestForController(vc),bundle,key))return vc;
+ if([NSStringFromClass(vc.class) hasPrefix:@"NC"] && SameRequestApp(RequestForController(vc),bundle,key) && ([vc respondsToSelector:NSSelectorFromString(@"_executeDefaultAction")] ))return vc;
  for(UIViewController *child in vc.childViewControllers){
    id found=FindNotificationController(child,bundle,key);if(found)return found;
  }
@@ -93,12 +94,14 @@ static ANTarget *target;
       latest=key;newest=[entry[@"time"] doubleValue];
    }
  }
- revealed=YES;Restore();strip.hidden=YES;generation++;
- if(!Pref(@"OpenApp",1,0,1) || !latest)return;
+ Restore();
+ if(!Pref(@"OpenApp",1,0,1) || !latest){revealed=YES;strip.hidden=YES;generation++;return;}
  // Let the original notification controller handle device authentication.
- id controller=FindNotificationController(list,bundle,latest);
+ id controller=FindNotificationController(cover,bundle,latest);
  if(!controller || !InvokeStockDefaultAction(controller)){
    NSLog(@"[AODNotify] Stock default action unavailable; notification restored");
+   // Keep the icon available on failure, and leave the original notification visible.
+   return;
  }
 }
 @end
@@ -127,7 +130,7 @@ static void Render(void) {
  strip.hidden=NO;[cover.view bringSubviewToFront:strip];
  // Never hide the list container. Only hide matched cells when the icon strip is actually laid out.
  [cover.view layoutIfNeeded];
- if(VisibleStrip() && Pref(@"HideBanners",0,0,1)){
+ if(VisibleStrip() && Pref(@"HideBanners",1,0,1)){
    NSMutableSet *shown=[NSMutableSet set];
    for(UIView *b in strip.arrangedSubviews)if(b.accessibilityLabel)[shown addObject:b.accessibilityLabel];
    HideCells(list.view,shown);
