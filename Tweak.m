@@ -7,6 +7,7 @@ static __weak UIViewController *cover, *list;
 static UIStackView *strip;
 static NSMapTable<UIView *, NSNumber *> *hiddenCells;
 static BOOL revealed;
+static NSUInteger visibilityToken;
 static NSMapTable<NSString *, UIView *> *matchedViews;
 static void Schedule(void);
 static NSUInteger generation;
@@ -29,7 +30,8 @@ static BOOL VisibleStrip(void){
  if(!strip || strip.hidden || !strip.window || !strip.arrangedSubviews.count || CGRectIsEmpty(strip.bounds))return NO;
  CGRect r=[strip convertRect:strip.bounds toView:strip.window];
  if(!CGRectContainsRect(strip.window.bounds,r))return NO;
- for(UIView *v=strip;v;v=v.superview){if(v.hidden||v.alpha<0.05)return NO;}
+ for(UIView *v=strip;v;v=v.superview){if(v.hidden||v.alpha<0.05)return NO; if(v.clipsToBounds && !CGRectContainsRect([v convertRect:v.bounds toView:strip.window],r))return NO;}
+ for(UIButton *b in strip.arrangedSubviews){if(b.hidden||b.alpha<0.05||!b.currentImage||CGRectIsEmpty(b.bounds))return NO;}
  return YES;
 }
 static void HideCells(UIView *v, NSSet *apps){
@@ -146,6 +148,7 @@ static ANTarget *target;
 }
 @end
 static void Render(void) {
+ NSUInteger token=++visibilityToken;
  Restore(); [matchedViews removeAllObjects];
  if (revealed || !Pref(@"Enabled",1,0,1) || !ready || !cover.isViewLoaded || !cover.view.window || !list.isViewLoaded || ![list.view isDescendantOfView:cover.view] || !pending.count) {Restore();strip.hidden=YES;return;}
  NSMutableOrderedSet *apps=[NSMutableOrderedSet orderedSet];
@@ -162,19 +165,30 @@ static void Render(void) {
  for(UIView *v in [strip.arrangedSubviews copy]){[strip removeArrangedSubview:v];[v removeFromSuperview];}
  for(NSString *bundle in apps){
  if(strip.arrangedSubviews.count>=7)break;
+ UIImage *image=Icon(bundle); if(!image)continue;
  UIButton *b=[UIButton buttonWithType:UIButtonTypeCustom];b.accessibilityLabel=bundle;
- [b setImage:Icon(bundle) forState:UIControlStateNormal];b.imageView.contentMode=UIViewContentModeScaleAspectFit;b.layer.cornerRadius=8;b.clipsToBounds=YES;
+ [b setImage:image forState:UIControlStateNormal];b.imageView.contentMode=UIViewContentModeScaleAspectFit;b.layer.cornerRadius=8;b.clipsToBounds=YES;
  [NSLayoutConstraint activateConstraints:@[[b.widthAnchor constraintEqualToConstant:iconSize],[b.heightAnchor constraintEqualToConstant:iconSize]]];
  [b addTarget:target action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];[strip addArrangedSubview:b];
  }
- strip.hidden=NO;[cover.view bringSubviewToFront:strip];
+ strip.alpha=1;strip.hidden=NO;[cover.view bringSubviewToFront:strip];
  // Never hide the list container. Only hide matched cells when the icon strip is actually laid out.
  [cover.view layoutIfNeeded];
- if(VisibleStrip() && Pref(@"HideBanners",1,0,1)){
+ // Defer hiding until the overlay has completed a layout pass.
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+   if(token!=visibilityToken || !cover.view.window || !VisibleStrip())return;
+   [cover.view bringSubviewToFront:strip];
+   if(!Pref(@"HideBanners",1,0,1))return;
    NSMutableSet *shown=[NSMutableSet set];
    for(UIView *b in strip.arrangedSubviews)if(b.accessibilityLabel)[shown addObject:b.accessibilityLabel];
    HideCells(list.view,shown);
- }
+   // Fail open if the overlay is no longer visible after hiding the cells.
+   dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+     if(token!=visibilityToken)return;
+     if(!VisibleStrip()){Restore();strip.hidden=YES;}
+     else [cover.view bringSubviewToFront:strip];
+   });
+ });
  NSLog(@"[AODNotify] rendered %lu apps",(unsigned long)apps.count);
 }
 static void Schedule(void){
@@ -192,7 +206,7 @@ static void (*origInsert)(id,SEL,id),(*origRemove)(id,SEL,id),(*origAppear)(id,S
 static void Insert(id self,SEL cmd,id r){origInsert(self,cmd,r);dispatch_async(dispatch_get_main_queue(),^{list=self;});Record(r,NO);}
 static void Remove(id self,SEL cmd,id r){origRemove(self,cmd,r);Record(r,YES);}
 static void Appear(id self,SEL cmd,BOOL a){origAppear(self,cmd,a);cover=self;revealed=NO;Schedule();}
-static void Disappear(id self,SEL cmd,BOOL a){if(cover==self){Restore();strip.hidden=YES;cover=nil;generation++;}origDisappear(self,cmd,a);}
+static void Disappear(id self,SEL cmd,BOOL a){if(cover==self){visibilityToken++;Restore();strip.hidden=YES;cover=nil;generation++;}origDisappear(self,cmd,a);}
 static BOOL Hook(Class c,SEL s,IMP replacement,IMP *original,char arg){
  if(!c)return NO;Method m=class_getInstanceMethod(c,s);if(!m||method_getNumberOfArguments(m)!=3)return NO;
  char ret[32]={0},a[32]={0};method_getReturnType(m,ret,sizeof(ret));method_getArgumentType(m,2,a,sizeof(a));
