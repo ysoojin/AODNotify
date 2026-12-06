@@ -1,4 +1,4 @@
-Package: com.aodnotify.experimental
+Package: com.ysoojin.aodnotify
 Name: AODNotify
 Version: 0.2.0
 Architecture: iphoneos-arm64e
