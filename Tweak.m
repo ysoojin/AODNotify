@@ -53,12 +53,54 @@ static UIImage *Icon(NSString *bundle) {
  }
  return [UIImage systemImageNamed:@"app.fill"];
 }
+static id RequestForController(id controller){
+ return Get(controller,@"notificationRequest");
+}
+static BOOL SameRequestApp(id request,NSString *bundle,NSString *key){
+ NSString *b=Str(request,@"sectionIdentifier")?:Str(request,@"sectionID");
+ NSString *k=Str(request,@"notificationIdentifier")?:Str(request,@"identifier")?:Str(request,@"notificationID");
+ return b && k && [b isEqualToString:bundle] && [k isEqualToString:key];
+}
+static id FindNotificationController(UIViewController *vc,NSString *bundle,NSString *key){
+ if(!vc)return nil;
+ if([NSStringFromClass(vc.class) hasPrefix:@"NC"] && SameRequestApp(RequestForController(vc),bundle,key))return vc;
+ for(UIViewController *child in vc.childViewControllers){
+   id found=FindNotificationController(child,bundle,key);if(found)return found;
+ }
+ return nil;
+}
+static BOOL InvokeStockDefaultAction(id controller){
+ // This is the stock notification controller's user-action entry point, not a direct app launch.
+ SEL action=NSSelectorFromString(@"_executeDefaultAction");
+ if(![controller respondsToSelector:action])return NO;
+ NSMethodSignature *signature=[controller methodSignatureForSelector:action];
+ if(!signature || signature.numberOfArguments!=2 || signature.methodReturnType[0]!='v')return NO;
+ ((void(*)(id,SEL))objc_msgSend)(controller,action);
+ return YES;
+}
 @interface ANTarget:NSObject
 -(void)tap:(UIButton *)sender;
 @end
 static ANTarget *target;
 @implementation ANTarget
--(void)tap:(UIButton *)sender { (void)sender; revealed=YES; Restore(); strip.hidden=YES; generation++; }
+-(void)tap:(UIButton *)sender {
+ if(!sender || !VisibleStrip() || !cover.view.window)return;
+ NSString *bundle=sender.accessibilityLabel;
+ NSString *latest=nil; double newest=-1;
+ for(NSString *key in pending){
+   NSDictionary *entry=pending[key];
+   if([entry[@"bundle"] isEqualToString:bundle] && [entry[@"time"] doubleValue]>newest){
+      latest=key;newest=[entry[@"time"] doubleValue];
+   }
+ }
+ revealed=YES;Restore();strip.hidden=YES;generation++;
+ if(!Pref(@"OpenApp",1,0,1) || !latest)return;
+ // Let the original notification controller handle device authentication.
+ id controller=FindNotificationController(list,bundle,latest);
+ if(!controller || !InvokeStockDefaultAction(controller)){
+   NSLog(@"[AODNotify] Stock default action unavailable; notification restored");
+ }
+}
 @end
 static void Render(void) {
  Restore();
