@@ -13,6 +13,10 @@ static void Schedule(void);
 static NSUInteger generation;
 static BOOL ready;
 static BOOL replayingStockTap;
+static BOOL tapProbe, defaultProbe;
+static BOOL NativeTestMode(void){
+ return [[NSFileManager defaultManager] fileExistsAtPath:@"/var/mobile/Library/Preferences/com.aodnotify.native-test"];
+}
 static NSInteger stockTapArgumentKind;
 static void Diag(NSString *message){
  CFPreferencesSetAppValue(CFSTR("LastDiagnostic"),(__bridge CFStringRef)message,CFSTR("com.aodnotify.preferences"));
@@ -89,13 +93,25 @@ static UIViewController *StockOwner(UIView *view,NSString *bundle,NSString *key)
  }
  return nil;
 }
+static NSMutableArray<NSString *> *nativeTrace;
+static void NativeTrace(NSString *line){
+ if(!nativeTrace)nativeTrace=[NSMutableArray array];
+ if(nativeTrace.count>=12)[nativeTrace removeObjectAtIndex:0];
+ [nativeTrace addObject:line];
+ Diag([NSString stringWithFormat:@"v0.2.12 native test; tap hook=%d; default action hook=%d\n%@",tapProbe,defaultProbe,[nativeTrace componentsJoinedByString:@"\n"]]);
+}
+static void (*origDefaultAction)(id,SEL,BOOL);
+static void ObserveDefaultAction(id self,SEL cmd,BOOL arg){
+ if(!replayingStockTap && NativeTestMode())NativeTrace([NSString stringWithFormat:@"Native _executeDefaultAction: BOOL=%d; owner=%@",arg,NSStringFromClass([self class])]);
+ origDefaultAction(self,cmd,arg);
+}
 static void (*origStockTap)(id,SEL,id);
 static void ObserveStockTap(id self,SEL cmd,id arg){
  if(!replayingStockTap){
    stockTapArgumentKind=[arg isKindOfClass:UIView.class]?1:([arg isKindOfClass:UITapGestureRecognizer.class]?2:-1);
    CFPreferencesSetAppValue(CFSTR("StockTapArgumentKind"),(__bridge CFNumberRef)@(stockTapArgumentKind),CFSTR("com.aodnotify.preferences"));
    CFPreferencesAppSynchronize(CFSTR("com.aodnotify.preferences"));
-   Diag([NSString stringWithFormat:@"Native banner tap; argument=%@; kind=%ld",arg?NSStringFromClass([arg class]):@"nil",(long)stockTapArgumentKind]);
+   NativeTrace([NSString stringWithFormat:@"Native _handleTapOnView: argument=%@; kind=%ld",arg?NSStringFromClass([arg class]):@"nil",(long)stockTapArgumentKind]);
  }
  origStockTap(self,cmd,arg);
 }
@@ -155,7 +171,7 @@ static ANTarget *target;
 static void Render(void) {
  NSUInteger token=++visibilityToken;
  Restore(); [matchedViews removeAllObjects];
- if (revealed || !Pref(@"Enabled",1,0,1) || !ready || !cover.isViewLoaded || !cover.view.window || !list.isViewLoaded || ![list.view isDescendantOfView:cover.view] || !pending.count) {Restore();strip.hidden=YES;return;}
+ if (NativeTestMode() || revealed || !Pref(@"Enabled",1,0,1) || !ready || !cover.isViewLoaded || !cover.view.window || !list.isViewLoaded || ![list.view isDescendantOfView:cover.view] || !pending.count) {Restore();strip.hidden=YES;return;}
  NSMutableOrderedSet *apps=[NSMutableOrderedSet orderedSet];
  for (NSDictionary *entry in pending.allValues) {
  if ([NSDate.date timeIntervalSince1970]-[entry[@"time"] doubleValue]<Pref(@"Delay",10,1,60)){Restore();strip.hidden=YES;return;}
@@ -182,6 +198,7 @@ static void Render(void) {
  // Defer hiding until the overlay has completed a layout pass.
  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
    if(token!=visibilityToken || !cover.view.window || !VisibleStrip())return;
+   if(NativeTestMode()){Restore();strip.hidden=YES;return;}
    [cover.view bringSubviewToFront:strip];
    if(!Pref(@"HideBanners",1,0,1))return;
    NSMutableSet *shown=[NSMutableSet set];
@@ -200,7 +217,7 @@ static void Schedule(void){
  NSUInteger g=++generation;Render();
  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)((Pref(@"Delay",10,1,60)+0.1)*NSEC_PER_SEC)),dispatch_get_main_queue(),^{if(g==generation)Render();});
 }
-static void PreferencesChanged(CFNotificationCenterRef c,void *o,CFStringRef n,const void *obj,CFDictionaryRef u){ dispatch_async(dispatch_get_main_queue(),^{CFPreferencesAppSynchronize(CFSTR("com.aodnotify.preferences"));Schedule();}); }
+static void PreferencesChanged(CFNotificationCenterRef c,void *o,CFStringRef n,const void *obj,CFDictionaryRef u){ dispatch_async(dispatch_get_main_queue(),^{CFPreferencesAppSynchronize(CFSTR("com.aodnotify.preferences"));if(NativeTestMode()){nativeTrace=[NSMutableArray array];NativeTrace(@"Native test active; waiting for ordinary banner tap");}Schedule();}); }
 static void Record(id r,BOOL remove){
  NSString *key=Str(r,@"notificationIdentifier")?:Str(r,@"identifier")?:Str(r,@"notificationID");
  NSString *bundle=Str(r,@"sectionIdentifier")?:Str(r,@"sectionID");
@@ -218,10 +235,23 @@ static BOOL Hook(Class c,SEL s,IMP replacement,IMP *original,char arg){
  if(ret[0]!='v'||(arg=='B'?(a[0]!='B'&&a[0]!='c'):a[0]!=arg))return NO;
  MSHookMessageEx(c,s,replacement,original);return *original!=NULL;
 }
+static BOOL ObserveMethod(Class cls,SEL sel,IMP replacement,IMP *original,char arg){
+ if(!cls)return NO;
+ Method m=class_getInstanceMethod(cls,sel);
+ if(!m||method_getNumberOfArguments(m)!=3)return NO;
+ char ret[16]={0},a[16]={0};method_getReturnType(m,ret,sizeof(ret));method_getArgumentType(m,2,a,sizeof(a));
+ if(ret[0]!='v'||(arg=='B'?(a[0]!='B'&&a[0]!='c'):a[0]!=arg))return NO;
+ Method inherited=class_getInstanceMethod(class_getSuperclass(cls),sel);
+ if(m==inherited){
+   *original=method_getImplementation(m);
+   return class_addMethod(cls,sel,replacement,method_getTypeEncoding(m));
+ }
+ return Hook(cls,sel,replacement,original,arg);
+}
 __attribute__((constructor)) static void Init(void){
  @autoreleasepool{
  if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
- Diag(@"SpringBoard loaded v0.2.11; no icon tap recorded");pending=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];matchedViews=[NSMapTable strongToWeakObjectsMapTable];target=[ANTarget new];
+ Diag(@"SpringBoard loaded v0.2.12; no icon tap recorded");pending=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];matchedViews=[NSMapTable strongToWeakObjectsMapTable];target=[ANTarget new];
  Class l=NSClassFromString(@"NCNotificationStructuredListViewController"),c=NSClassFromString(@"CSCoverSheetViewController");
  BOOL a=Hook(l,NSSelectorFromString(@"insertNotificationRequest:"),(IMP)Insert,(IMP *)&origInsert,'@');
  BOOL b=Hook(l,NSSelectorFromString(@"removeNotificationRequest:"),(IMP)Remove,(IMP *)&origRemove,'@');
@@ -230,9 +260,10 @@ __attribute__((constructor)) static void Init(void){
  stockTapArgumentKind=(NSInteger)Pref(@"StockTapArgumentKind",0,-1,2);
  Class stock=NSClassFromString(@"CSNotificationViewController");
  SEL stockSel=NSSelectorFromString(@"_handleTapOnView:");
- Method stockMethod=stock?class_getInstanceMethod(stock,stockSel):NULL;
- Method inherited=stock?class_getInstanceMethod(class_getSuperclass(stock),stockSel):NULL;
- if(stockMethod && stockMethod!=inherited)Hook(stock,stockSel,(IMP)ObserveStockTap,(IMP *)&origStockTap,'@');
+ tapProbe=ObserveMethod(stock,stockSel,(IMP)ObserveStockTap,(IMP *)&origStockTap,'@');
+ defaultProbe=ObserveMethod(stock,NSSelectorFromString(@"_executeDefaultAction:"),(IMP)ObserveDefaultAction,(IMP *)&origDefaultAction,'B');
+ if(NativeTestMode())NativeTrace(@"Native test active after respring; waiting for ordinary banner tap");
+ else Diag([NSString stringWithFormat:@"SpringBoard loaded v0.2.12; tap hook=%d; default action hook=%d",tapProbe,defaultProbe]);
  ready=a&&b&&d&&e; CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,PreferencesChanged,CFSTR("com.aodnotify.preferences.changed"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);NSLog(@"[AODNotify] hooks %d %d %d %d",a,b,d,e);
  }
 }
