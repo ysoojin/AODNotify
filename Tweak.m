@@ -12,25 +12,13 @@ static NSMapTable<NSString *, UIView *> *matchedViews;
 static void Schedule(void);
 static NSUInteger generation;
 static BOOL ready;
+static BOOL replayingStockTap;
+static NSInteger stockTapArgumentKind;
 static void Diag(NSString *message){
  CFPreferencesSetAppValue(CFSTR("LastDiagnostic"),(__bridge CFStringRef)message,CFSTR("com.aodnotify.preferences"));
  CFPreferencesAppSynchronize(CFSTR("com.aodnotify.preferences"));
  [message writeToFile:@"/var/mobile/Library/Preferences/com.aodnotify.diagnostic.txt" atomically:YES encoding:NSUTF8StringEncoding error:NULL];
  NSLog(@"[AODNotify] %@",message);
-}
-static NSString *DescribeActions(id obj){
- if(!obj)return @"none";
- NSMutableOrderedSet *names=[NSMutableOrderedSet orderedSet];
- for(Class c=[obj class];c && c!=NSObject.class;c=class_getSuperclass(c)){
- unsigned int n=0;Method *m=class_copyMethodList(c,&n);
- for(unsigned int i=0;i<n;i++){
- NSString *name=NSStringFromSelector(method_getName(m[i]));NSString *lower=name.lowercaseString;
- if([lower containsString:@"defaultaction"]||[lower containsString:@"handletap"]||[lower containsString:@"didselect"]||[lower containsString:@"accessibilityactivate"]||[lower containsString:@"executenotificationaction"]){
- if(names.count<40)[names addObject:[NSString stringWithFormat:@"%@ %s",name,method_getTypeEncoding(m[i])]];
- }}free(m);
- if(c==UIView.class || c==UIViewController.class)break;
- }
- return [NSString stringWithFormat:@"%@ [%@]",NSStringFromClass([obj class]),[names.array componentsJoinedByString:@", "]];
 }
 static CGFloat Pref(NSString *key, CGFloat fallback, CGFloat lo, CGFloat hi) { CFPropertyListRef v=CFPreferencesCopyAppValue((__bridge CFStringRef)key, CFSTR("com.aodnotify.preferences")); if(!v)return fallback; id obj=CFBridgingRelease(v); return [obj respondsToSelector:@selector(doubleValue)] ? MIN(hi,MAX(lo,[obj doubleValue])) : fallback; }
 static NSLayoutConstraint *horizontal, *vertical;
@@ -86,61 +74,57 @@ static BOOL SameRequestApp(id request,NSString *bundle,NSString *key){
  NSString *k=Str(request,@"notificationIdentifier")?:Str(request,@"identifier")?:Str(request,@"notificationID");
  return b && k && [b isEqualToString:bundle] && [k isEqualToString:key];
 }
-static id FindNotificationController(UIViewController *vc,NSString *bundle,NSString *key){
- if(!vc)return nil;
- if([NSStringFromClass(vc.class) hasPrefix:@"NC"] && SameRequestApp(RequestForController(vc),bundle,key) && ([vc respondsToSelector:NSSelectorFromString(@"_executeDefaultAction")] ))return vc;
- for(UIViewController *child in vc.childViewControllers){
-   id found=FindNotificationController(child,bundle,key);if(found)return found;
- }
- return nil;
-}
 static UIView *FindShortLook(UIView *v){
  if([NSStringFromClass(v.class) isEqualToString:@"NCNotificationShortLookView"])return v;
  for(UIView *child in v.subviews){UIView *found=FindShortLook(child);if(found)return found;}
  return nil;
 }
-static BOOL InvokeStockTap(UIView *matched,NSString *bundle,NSString *key){
- UIView *shortLook=FindShortLook(matched);
- if(!shortLook || !shortLook.window)return NO;
- UITapGestureRecognizer *tap=nil;
- for(UIGestureRecognizer *g in shortLook.gestureRecognizers){
-   if([g isKindOfClass:UITapGestureRecognizer.class] && g.enabled && ((UITapGestureRecognizer *)g).numberOfTapsRequired==1){tap=(UITapGestureRecognizer *)g;break;}
+static UIViewController *StockOwner(UIView *view,NSString *bundle,NSString *key){
+ if(!view.window)return nil;
+ Class cls=NSClassFromString(@"CSNotificationViewController");
+ for(UIResponder *o=view.nextResponder;o;o=o.nextResponder){
+   if(![o isKindOfClass:cls])continue;
+   id request=RequestForController(o)?:Get(view,@"notificationRequest");
+   return SameRequestApp(request,bundle,key)?(UIViewController *)o:nil;
  }
- if(!tap)return NO;
- // Use the existing view's stock tap handler only when its owning controller
- // exposes the matching request and the exact expected Objective-C signature.
- SEL sel=NSSelectorFromString(@"handleTapOnView:");
- for(UIResponder *responder=shortLook.nextResponder;responder;responder=responder.nextResponder){
-   if(![responder isKindOfClass:UIViewController.class])continue;
-   if(!SameRequestApp(RequestForController(responder),bundle,key))continue;
-   if(![responder respondsToSelector:sel])continue;
-   NSMethodSignature *sig=[responder methodSignatureForSelector:sel];
-   if(!sig || sig.numberOfArguments!=3 || sig.methodReturnType[0]!='v' || [sig getArgumentTypeAtIndex:2][0]!='@')continue;
-   ((void(*)(id,SEL,id))objc_msgSend)(responder,sel,tap);
-   return YES;
- }
- return NO;
+ return nil;
 }
-static BOOL InvokeStockAccessibility(UIView *matched, NSString *bundle, NSString *key){
- UIView *shortLook=FindShortLook(matched);
- if(!shortLook || !shortLook.window)return NO;
- for(UIResponder *owner=shortLook.nextResponder;owner;owner=owner.nextResponder){
-   if(![owner isKindOfClass:UIViewController.class])continue;
-   if(!SameRequestApp(RequestForController(owner),bundle,key))continue;
-   if([shortLook accessibilityActivate])return YES;
-   if([owner accessibilityActivate])return YES;
-   break;
+static void (*origStockTap)(id,SEL,id);
+static void ObserveStockTap(id self,SEL cmd,id arg){
+ if(!replayingStockTap){
+   stockTapArgumentKind=[arg isKindOfClass:UIView.class]?1:([arg isKindOfClass:UITapGestureRecognizer.class]?2:-1);
+   CFPreferencesSetAppValue(CFSTR("StockTapArgumentKind"),(__bridge CFNumberRef)@(stockTapArgumentKind),CFSTR("com.aodnotify.preferences"));
+   CFPreferencesAppSynchronize(CFSTR("com.aodnotify.preferences"));
+   Diag([NSString stringWithFormat:@"Native banner tap; argument=%@; kind=%ld",arg?NSStringFromClass([arg class]):@"nil",(long)stockTapArgumentKind]);
  }
- return NO;
+ origStockTap(self,cmd,arg);
 }
-static BOOL InvokeStockDefaultAction(id controller){
- // This is the stock notification controller's user-action entry point, not a direct app launch.
- SEL action=NSSelectorFromString(@"_executeDefaultAction");
- if(![controller respondsToSelector:action])return NO;
- NSMethodSignature *signature=[controller methodSignatureForSelector:action];
- if(!signature || signature.numberOfArguments!=2 || signature.methodReturnType[0]!='v')return NO;
- ((void(*)(id,SEL))objc_msgSend)(controller,action);
- return YES;
+static UITapGestureRecognizer *StockGesture(UIView *view,UIViewController *owner){
+ for(UIView *v=view;v;v=v.superview){
+   UITapGestureRecognizer *found=nil;
+   for(UIGestureRecognizer *g in v.gestureRecognizers){
+     if([g isKindOfClass:UITapGestureRecognizer.class] && g.enabled && ((UITapGestureRecognizer *)g).numberOfTapsRequired==1){if(found)return nil;found=(UITapGestureRecognizer *)g;}
+   }
+   if(found)return found;
+   if(v==owner.view)break;
+ }
+ return nil;
+}
+static NSString *InvokeStockTap(UIView *view,UIViewController *owner){
+ if(!owner||!view)return @"no matching CSNotificationViewController";
+ SEL sel=NSSelectorFromString(@"_handleTapOnView:");
+ NSMethodSignature *sig=[owner methodSignatureForSelector:sel];
+ if(!sig||sig.numberOfArguments!=3||sig.methodReturnType[0]!='v'||[sig getArgumentTypeAtIndex:2][0]!='@')return @"native tap signature unavailable";
+ id arg=nil;
+ if(stockTapArgumentKind==1)arg=view;
+ else if(stockTapArgumentKind==2)arg=StockGesture(view,owner);
+ replayingStockTap=YES;
+ @try {
+   if(!arg)return [view accessibilityActivate]?@"accessibility activation accepted":@"stock tap argument unavailable; native banner tap calibration needed";
+   ((void(*)(id,SEL,id))objc_msgSend)(owner,sel,arg);
+   return [NSString stringWithFormat:@"native _handleTapOnView: called; argument=%@",NSStringFromClass([arg class])];
+ } @catch(NSException *e){return [NSString stringWithFormat:@"native tap exception: %@",e.name];}
+ @finally {replayingStockTap=NO;}
 }
 @interface ANTarget:NSObject
 -(void)touchDown:(UIButton *)sender;
@@ -162,16 +146,10 @@ static ANTarget *target;
  if(!Pref(@"OpenApp",1,0,1) || !latest){Diag(@"Touch up received; app opening disabled or no matching request");return;}
  // Let the original notification controller handle device authentication.
  UIView *matched=[matchedViews objectForKey:latest];
- id controller=FindNotificationController(cover,bundle,latest);
- BOOL invoked=InvokeStockAccessibility(matched,bundle,latest);
- if(!invoked && controller)invoked=InvokeStockDefaultAction(controller);
- if(!invoked)invoked=InvokeStockTap(matched,bundle,latest);
- NSMutableArray *chain=[NSMutableArray array];
  UIView *shortLook=FindShortLook(matched);
- for(UIResponder *o=shortLook?:matched;o && chain.count<10;o=o.nextResponder){
- if([o isKindOfClass:UIViewController.class] || o==shortLook || o==matched)[chain addObject:DescribeActions(o)];
- }
- Diag([NSString stringWithFormat:@"Touch up received; dispatched=%d; matched=%@; controller=%@; responder chain=%@",invoked,matched?NSStringFromClass(matched.class):@"none",DescribeActions(controller),[chain componentsJoinedByString:@" | "]]);
+ UIViewController *owner=StockOwner(shortLook,bundle,latest);
+ NSString *result=InvokeStockTap(shortLook,owner);
+ Diag([NSString stringWithFormat:@"Touch up received; %@; matched=%@; owner=%@; observed argument kind=%ld",result,matched?NSStringFromClass(matched.class):@"none",owner?NSStringFromClass(owner.class):@"none",(long)stockTapArgumentKind]);
 }
 @end
 static void Render(void) {
@@ -243,12 +221,18 @@ static BOOL Hook(Class c,SEL s,IMP replacement,IMP *original,char arg){
 __attribute__((constructor)) static void Init(void){
  @autoreleasepool{
  if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
- Diag(@"SpringBoard loaded v0.2.10; no icon tap recorded");pending=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];matchedViews=[NSMapTable strongToWeakObjectsMapTable];target=[ANTarget new];
+ Diag(@"SpringBoard loaded v0.2.11; no icon tap recorded");pending=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];matchedViews=[NSMapTable strongToWeakObjectsMapTable];target=[ANTarget new];
  Class l=NSClassFromString(@"NCNotificationStructuredListViewController"),c=NSClassFromString(@"CSCoverSheetViewController");
  BOOL a=Hook(l,NSSelectorFromString(@"insertNotificationRequest:"),(IMP)Insert,(IMP *)&origInsert,'@');
  BOOL b=Hook(l,NSSelectorFromString(@"removeNotificationRequest:"),(IMP)Remove,(IMP *)&origRemove,'@');
  BOOL d=Hook(c,@selector(viewDidAppear:),(IMP)Appear,(IMP *)&origAppear,'B');
  BOOL e=Hook(c,@selector(viewDidDisappear:),(IMP)Disappear,(IMP *)&origDisappear,'B');
+ stockTapArgumentKind=(NSInteger)Pref(@"StockTapArgumentKind",0,-1,2);
+ Class stock=NSClassFromString(@"CSNotificationViewController");
+ SEL stockSel=NSSelectorFromString(@"_handleTapOnView:");
+ Method stockMethod=stock?class_getInstanceMethod(stock,stockSel):NULL;
+ Method inherited=stock?class_getInstanceMethod(class_getSuperclass(stock),stockSel):NULL;
+ if(stockMethod && stockMethod!=inherited)Hook(stock,stockSel,(IMP)ObserveStockTap,(IMP *)&origStockTap,'@');
  ready=a&&b&&d&&e; CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,PreferencesChanged,CFSTR("com.aodnotify.preferences.changed"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);NSLog(@"[AODNotify] hooks %d %d %d %d",a,b,d,e);
  }
 }

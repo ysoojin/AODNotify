@@ -1,2 +1,2 @@
 # AODNotify
-Experimental iOS 17.0 RootHide tweak. v0.2.10 adds a navigation-bar diagnostic button and selectable diagnostic text screen, with a local file fallback for preference storage. Display and notification activation paths remain unchanged. Device testing required.
+v0.2.11 uses the device-diagnosed CSNotificationViewController _handleTapOnView: path with request matching and signature checks. Calibrate with a real stock banner tap (disable banner hiding temporarily), then reenable hiding and test a fresh icon. No forced unlock. App opening and authentication require device testing.
