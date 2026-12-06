@@ -57,7 +57,12 @@ static void Render(void) {
  [b addTarget:target action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];[strip addArrangedSubview:b];
  }
  strip.hidden=NO;[cover.view bringSubviewToFront:strip];
- // First device test is non-destructive: keep the stock list visible.
+ // Hide only the notification list, never delete notification requests.
+ UIView *notificationView=list.view;
+ if(notificationView!=cover.view && ![strip isDescendantOfView:notificationView] && strip.arrangedSubviews.count){
+ if(hiddenList!=notificationView){Restore();hiddenList=notificationView;previousAlpha=notificationView.alpha;}
+ notificationView.alpha=0;
+ }
  NSLog(@"[AODNotify] rendered %lu apps",(unsigned long)apps.count);
 }
 static void Schedule(void){
@@ -71,6 +76,8 @@ static void Record(id r,BOOL remove){
  if(!key.length||(!remove&&!bundle.length))return;
  dispatch_async(dispatch_get_main_queue(),^{if(remove)[pending removeObjectForKey:key];else pending[key]=@{@"bundle":bundle,@"time":@([NSDate.date timeIntervalSince1970])};Schedule();});
 }
+static void (*origLayout)(id,SEL);
+static void Layout(id self,SEL cmd){origLayout(self,cmd);if(hiddenList==[self view] && !strip.hidden && strip.superview) hiddenList.alpha=0;}
 static void (*origInsert)(id,SEL,id),(*origRemove)(id,SEL,id),(*origAppear)(id,SEL,BOOL),(*origDisappear)(id,SEL,BOOL);
 static void Insert(id self,SEL cmd,id r){origInsert(self,cmd,r);dispatch_async(dispatch_get_main_queue(),^{list=self;});Record(r,NO);}
 static void Remove(id self,SEL cmd,id r){origRemove(self,cmd,r);Record(r,YES);}
@@ -91,6 +98,7 @@ __attribute__((constructor)) static void Init(void){
  BOOL b=Hook(l,NSSelectorFromString(@"removeNotificationRequest:"),(IMP)Remove,(IMP *)&origRemove,'@');
  BOOL d=Hook(c,@selector(viewDidAppear:),(IMP)Appear,(IMP *)&origAppear,'B');
  BOOL e=Hook(c,@selector(viewDidDisappear:),(IMP)Disappear,(IMP *)&origDisappear,'B');
+ Method layoutMethod=class_getInstanceMethod(l,@selector(viewDidLayoutSubviews)); if(layoutMethod && method_getNumberOfArguments(layoutMethod)==2){MSHookMessageEx(l,@selector(viewDidLayoutSubviews),(IMP)Layout,(IMP *)&origLayout);}
  ready=a&&b&&d&&e; CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,PreferencesChanged,CFSTR("com.aodnotify.preferences.changed"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);NSLog(@"[AODNotify] hooks %d %d %d %d",a,b,d,e);
  }
 }

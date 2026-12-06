@@ -1,5 +1,5 @@
 TARGET = iphone:clang:16.5:15.0
-ARCHS = arm64 arm64e
+ARCHS = arm64e
 include $(THEOS)/makefiles/common.mk
 BUNDLE_NAME = AODNotifyPrefs
 AODNotifyPrefs_FILES = ANRootListController.m

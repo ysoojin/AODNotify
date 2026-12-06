@@ -23,6 +23,14 @@ jobs:
           test -f "$HOME/theos/sdks/iPhoneOS16.5.sdk/System/Library/PrivateFrameworks/Preferences.framework/Preferences.tbd"
       - name: Build package
         run: gmake package FINALPACKAGE=1
+      - name: Verify preference files in DEB
+        run: |
+          brew install dpkg
+          dpkg-deb -c packages/*.deb | tee /tmp/aodnotify-files.txt
+          grep -F 'Library/PreferenceLoader/Preferences/AODNotify.plist' /tmp/aodnotify-files.txt
+          grep -F 'Library/PreferenceBundles/AODNotifyPrefs.bundle/AODNotifyPrefs' /tmp/aodnotify-files.txt
+          grep -F 'Library/PreferenceBundles/AODNotifyPrefs.bundle/Root.plist' /tmp/aodnotify-files.txt
+          grep -F 'Library/PreferenceBundles/AODNotifyPrefs.bundle/Info.plist' /tmp/aodnotify-files.txt
       - uses: actions/upload-artifact@v4
         with:
           name: AODNotify-RootHide-DEB
@@ -32,5 +40,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v0.2.0-test.${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" packages/*.deb --target "$GITHUB_SHA" --title "AODNotify $TAG" --prerelease --notes "Experimental RootHide build with Settings position controls. Not device tested. Stock notifications remain visible; direct app launch is not implemented."
+          VERSION=$(awk '/^Version: / {print $2}' control)
+          TAG="v${VERSION}-test.${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" packages/*.deb --target "$GITHUB_SHA" --title "AODNotify $TAG" --prerelease --notes "Experimental RootHide build with Settings position controls. Not device tested. Notification list hides when icons appear and restores on tap or new notification. Settings files verified in package. Direct app launch is not implemented."
