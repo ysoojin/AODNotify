@@ -42,4 +42,4 @@ jobs:
         run: |
           VERSION=$(awk '/^Version: / {print $2}' control)
           TAG="v${VERSION}"
-          gh release create "$TAG" packages/*.deb --target "$GITHUB_SHA" --title "AODNotify $TAG" --notes "Regular RootHide release based on device-tested v0.2.13. Removes diagnostic UI, test mode, and probes. Retains stock notification action and Settings controls. This cleaned build requires device confirmation."
+          gh release create "$TAG" packages/*.deb --target "$GITHUB_SHA" --title "AODNotify $TAG" --notes "AOD-only icons; waking to the lock screen restores native notification banners without tapping an icon. Retains stock notification action and Settings controls. Requires device confirmation on iOS 17.0."

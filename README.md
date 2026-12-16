@@ -1,6 +1,6 @@
 # AODNotify
 
-AODNotify displays notification app icons on the stock iOS lock screen and Always-On Display after a configurable delay. Tapping an icon invokes the matched stock notification's default action, with authentication and app routing handled by iOS.
+AODNotify displays notification app icons only on the Always-On Display after a configurable delay. Waking to the normal lock screen restores the stock notification banners without requiring an icon tap. Tapping an icon invokes the matched stock notification's default action, with authentication and app routing handled by iOS.
 
 ## Compatibility
 
@@ -10,6 +10,10 @@ AODNotify displays notification app icons on the stock iOS lock screen and Alway
 ## Settings
 
 Settings → AODNotify: enable, hide banners, open app on icon tap, horizontal and vertical position, icon size, spacing, and display delay.
+
+## Version 1.0.1
+
+Show icons only in the AOD backlight state. Restore stock notification cell visibility as soon as the display leaves AOD, cancel delayed icon-hiding work, and retain pending notifications so icons can return on the next AOD entry. The existing stock icon action is unchanged. If the backlight hook is unavailable, leave native notifications visible. Requires iOS 17.0 device confirmation of the private backlight-state mapping and transition callback.
 
 ## Version 1.0.0
 

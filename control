@@ -1,8 +1,8 @@
 Package: com.ysoojin.aodnotify
 Name: AODNotify
-Version: 1.0.0
+Version: 1.0.1
 Architecture: iphoneos-arm64e
-Description: Stock lock screen and Always-On Display notification icons
+Description: Always-On Display notification icons with stock lock screen banners
 Maintainer: AODNotify
 Author: AODNotify
 Section: Tweaks

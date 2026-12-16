@@ -6,7 +6,10 @@ static NSMutableDictionary *pending;
 static __weak UIViewController *cover, *list;
 static UIStackView *strip;
 static NSMapTable<UIView *, NSNumber *> *hiddenCells;
-static BOOL revealed;
+// SBBacklightController's inactive-on (Always-On Display) state.
+static const NSInteger ANAlwaysOnBacklightState=3;
+static BOOL backlightKnown;
+static NSInteger backlightState;
 static NSUInteger visibilityToken;
 static NSMapTable<NSString *, UIView *> *matchedViews;
 static void Schedule(void);
@@ -21,13 +24,26 @@ static id Get(id obj, NSString *name) {
  if (!sig || sig.numberOfArguments!=2 || sig.methodReturnType[0]!='@') return nil;
  return ((id(*)(id,SEL))objc_msgSend)(obj,s);
 }
+static BOOL AODActive(void){
+ if(!backlightKnown){
+   Class c=NSClassFromString(@"SBBacklightController");
+   id controller=Get(c,@"sharedInstanceIfExists")?:Get(c,@"sharedInstance");
+   SEL sel=NSSelectorFromString(@"backlightState");
+   NSMethodSignature *sig=[controller methodSignatureForSelector:sel];
+   if(sig && sig.numberOfArguments==2 && (sig.methodReturnType[0]=='q'||sig.methodReturnType[0]=='Q')){
+     backlightState=((NSInteger(*)(id,SEL))objc_msgSend)(controller,sel);
+     backlightKnown=YES;
+   }
+ }
+ return backlightKnown && backlightState==ANAlwaysOnBacklightState;
+}
 static NSString *Str(id obj,NSString *name) { id v=Get(obj,name); return [v isKindOfClass:NSString.class]?v:nil; }
 static void Restore(void) {
  for(UIView *v in hiddenCells.keyEnumerator.allObjects){NSNumber *alpha=[hiddenCells objectForKey:v];if(alpha)v.alpha=alpha.doubleValue;}
  [hiddenCells removeAllObjects];
 }
 static BOOL VisibleStrip(void){
- if(!strip || strip.hidden || !strip.window || !strip.arrangedSubviews.count || CGRectIsEmpty(strip.bounds))return NO;
+ if(!AODActive() || !strip || strip.hidden || !strip.window || !strip.arrangedSubviews.count || CGRectIsEmpty(strip.bounds))return NO;
  CGRect r=[strip convertRect:strip.bounds toView:strip.window];
  if(!CGRectContainsRect(strip.window.bounds,r))return NO;
  for(UIView *v=strip;v;v=v.superview){if(v.hidden||v.alpha<0.05)return NO; if(v.clipsToBounds && !CGRectContainsRect([v convertRect:v.bounds toView:strip.window],r))return NO;}
@@ -117,7 +133,7 @@ static ANTarget *target;
 static void Render(void) {
  NSUInteger token=++visibilityToken;
  Restore(); [matchedViews removeAllObjects];
- if (revealed || !Pref(@"Enabled",1,0,1) || !ready || !cover.isViewLoaded || !cover.view.window || !list.isViewLoaded || ![list.view isDescendantOfView:cover.view] || !pending.count) {Restore();strip.hidden=YES;return;}
+ if (!ready || !AODActive() || !Pref(@"Enabled",1,0,1) || !cover.isViewLoaded || !cover.view.window || !list.isViewLoaded || ![list.view isDescendantOfView:cover.view] || !pending.count) {Restore();strip.hidden=YES;return;}
  NSMutableOrderedSet *apps=[NSMutableOrderedSet orderedSet];
  for (NSDictionary *entry in pending.allValues) {
  if ([NSDate.date timeIntervalSince1970]-[entry[@"time"] doubleValue]<Pref(@"Delay",10,1,60)){Restore();strip.hidden=YES;return;}
@@ -143,7 +159,7 @@ static void Render(void) {
  [cover.view layoutIfNeeded];
  // Defer hiding until the overlay has completed a layout pass.
  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-   if(token!=visibilityToken || !cover.view.window || !VisibleStrip())return;
+   if(token!=visibilityToken || !AODActive() || !cover.view.window || !VisibleStrip())return;
    [cover.view bringSubviewToFront:strip];
    if(!Pref(@"HideBanners",1,0,1))return;
    NSMutableSet *shown=[NSMutableSet set];
@@ -152,7 +168,7 @@ static void Render(void) {
    // Fail open if the overlay is no longer visible after hiding the cells.
    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
      if(token!=visibilityToken)return;
-     if(!VisibleStrip()){Restore();strip.hidden=YES;}
+     if(!AODActive() || !VisibleStrip()){Restore();strip.hidden=YES;}
      else [cover.view bringSubviewToFront:strip];
    });
  });
@@ -167,13 +183,36 @@ static void Record(id r,BOOL remove){
  NSString *key=Str(r,@"notificationIdentifier")?:Str(r,@"identifier")?:Str(r,@"notificationID");
  NSString *bundle=Str(r,@"sectionIdentifier")?:Str(r,@"sectionID");
  if(!key.length||(!remove&&!bundle.length))return;
- dispatch_async(dispatch_get_main_queue(),^{if(remove)[pending removeObjectForKey:key];else {revealed=NO;pending[key]=@{@"bundle":bundle,@"time":@([NSDate.date timeIntervalSince1970])};}Schedule();});
+ dispatch_async(dispatch_get_main_queue(),^{if(remove)[pending removeObjectForKey:key];else {pending[key]=@{@"bundle":bundle,@"time":@([NSDate.date timeIntervalSince1970])};}Schedule();});
 }
 static void (*origInsert)(id,SEL,id),(*origRemove)(id,SEL,id),(*origAppear)(id,SEL,BOOL),(*origDisappear)(id,SEL,BOOL);
 static void Insert(id self,SEL cmd,id r){origInsert(self,cmd,r);dispatch_async(dispatch_get_main_queue(),^{list=self;});Record(r,NO);}
 static void Remove(id self,SEL cmd,id r){origRemove(self,cmd,r);Record(r,YES);}
-static void Appear(id self,SEL cmd,BOOL a){origAppear(self,cmd,a);cover=self;revealed=NO;Schedule();}
+static void Appear(id self,SEL cmd,BOOL a){origAppear(self,cmd,a);cover=self;Schedule();}
 static void Disappear(id self,SEL cmd,BOOL a){if(cover==self){visibilityToken++;Restore();strip.hidden=YES;cover=nil;generation++;}origDisappear(self,cmd,a);}
+static void (*origBacklight)(id,SEL,NSInteger,NSInteger);
+static void BacklightWillTransition(id self,SEL cmd,NSInteger state,NSInteger source){
+ origBacklight(self,cmd,state,source);
+ // AOD and the awake lock screen can share the same cover sheet controller.
+ // An appearance callback alone therefore cannot detect a wake from AOD.
+ void (^update)(void)=^{
+   BOOL changed=!backlightKnown || backlightState!=state;
+   backlightKnown=YES;backlightState=state;
+   if(changed)Schedule(); // Render restores cell alpha and cancels deferred hiding.
+ };
+ if(NSThread.isMainThread)update();else dispatch_async(dispatch_get_main_queue(),update);
+}
+static BOOL HookBacklight(void){
+ Class c=NSClassFromString(@"SBBacklightController");
+ SEL sel=NSSelectorFromString(@"_notifyObserversWillTransitionToBacklightState:source:");
+ Method m=c?class_getInstanceMethod(c,sel):NULL;
+ if(!m||method_getNumberOfArguments(m)!=4)return NO;
+ char ret[32]={0},state[32]={0},source[32]={0};
+ method_getReturnType(m,ret,sizeof(ret));method_getArgumentType(m,2,state,sizeof(state));method_getArgumentType(m,3,source,sizeof(source));
+ if(ret[0]!='v'||(state[0]!='q'&&state[0]!='Q')||(source[0]!='q'&&source[0]!='Q'))return NO;
+ MSHookMessageEx(c,sel,(IMP)BacklightWillTransition,(IMP *)&origBacklight);
+ return origBacklight!=NULL;
+}
 static BOOL Hook(Class c,SEL s,IMP replacement,IMP *original,char arg){
  if(!c)return NO;Method m=class_getInstanceMethod(c,s);if(!m||method_getNumberOfArguments(m)!=3)return NO;
  char ret[32]={0},a[32]={0};method_getReturnType(m,ret,sizeof(ret));method_getArgumentType(m,2,a,sizeof(a));
@@ -189,6 +228,6 @@ __attribute__((constructor)) static void Init(void){
  BOOL b=Hook(l,NSSelectorFromString(@"removeNotificationRequest:"),(IMP)Remove,(IMP *)&origRemove,'@');
  BOOL d=Hook(c,@selector(viewDidAppear:),(IMP)Appear,(IMP *)&origAppear,'B');
  BOOL e=Hook(c,@selector(viewDidDisappear:),(IMP)Disappear,(IMP *)&origDisappear,'B');
- ready=a&&b&&d&&e; CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,PreferencesChanged,CFSTR("com.aodnotify.preferences.changed"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);
+ ready=a&&b&&d&&e&&HookBacklight(); CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,PreferencesChanged,CFSTR("com.aodnotify.preferences.changed"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);
  }
 }
