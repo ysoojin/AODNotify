@@ -3,6 +3,17 @@
 #import <objc/message.h>
 #import <substrate.h>
 static NSMutableDictionary *pending;
+// Suppress only requests already present for the app whose icon was used.
+// Keep the actual system notifications intact and allow future requests.
+static NSMutableDictionary<NSString *, NSString *> *openedRequests;
+static NSDictionary<NSString *, NSString *> *openingRequests;
+static void ConfirmOpened(void){
+ // Only commit the visual exclusion when the cover sheet has departed.
+ for(NSString *key in openingRequests){
+   if([pending[key][@"bundle"] isEqualToString:openingRequests[key]])openedRequests[key]=openingRequests[key];
+ }
+ openingRequests=nil;
+}
 static __weak UIViewController *cover, *list;
 static UIStackView *strip;
 static NSMapTable<UIView *, NSNumber *> *hiddenCells;
@@ -43,14 +54,14 @@ static void Restore(void) {
  [hiddenCells removeAllObjects];
 }
 static BOOL VisibleStrip(void){
- if(!AODActive() || !strip || strip.hidden || !strip.window || !strip.arrangedSubviews.count || CGRectIsEmpty(strip.bounds))return NO;
+ if(!strip || strip.hidden || !strip.window || !strip.arrangedSubviews.count || CGRectIsEmpty(strip.bounds))return NO;
  CGRect r=[strip convertRect:strip.bounds toView:strip.window];
  if(!CGRectContainsRect(strip.window.bounds,r))return NO;
  for(UIView *v=strip;v;v=v.superview){if(v.hidden||v.alpha<0.05)return NO; if(v.clipsToBounds && !CGRectContainsRect([v convertRect:v.bounds toView:strip.window],r))return NO;}
  for(UIButton *b in strip.arrangedSubviews){if(b.hidden||b.alpha<0.05||!b.currentImage||CGRectIsEmpty(b.bounds))return NO;}
  return YES;
 }
-static void HideCells(UIView *v, NSSet *apps){
+static void HideCells(UIView *v, NSSet *apps, BOOL openedOnly){
  if(!v || v==strip)return;
  // Match only actual notification collection cells, and only if their request is identifiable.
  if(([v isKindOfClass:UICollectionViewCell.class] && [NSStringFromClass(v.class) hasPrefix:@"NC"]) || [NSStringFromClass(v.class) isEqualToString:@"NCNotificationShortLookView"]){
@@ -59,12 +70,14 @@ static void HideCells(UIView *v, NSSet *apps){
    if(!request){ UIResponder *responder=v.nextResponder; for(NSUInteger i=0;responder && i<8;i++,responder=responder.nextResponder){if([responder isKindOfClass:UIViewController.class]){request=Get(responder,@"notificationRequest");if(request)break;}} }
    NSString *bundle=Str(request,@"sectionIdentifier")?:Str(request,@"sectionID");
    NSString *key=Str(request,@"notificationIdentifier")?:Str(request,@"identifier")?:Str(request,@"notificationID");
-   if(bundle && key && [apps containsObject:bundle] && pending[key]){
+   BOOL opened=bundle && key && [openedRequests[key] isEqualToString:bundle];
+   if(bundle && key && pending[key] && (openedOnly?opened:(!opened && [apps containsObject:bundle]))){
      if(![hiddenCells objectForKey:v])[hiddenCells setObject:@(v.alpha) forKey:v];
-     [matchedViews setObject:v forKey:key]; v.alpha=0;return;
+     if(!openedOnly)[matchedViews setObject:v forKey:key];
+     v.alpha=0;return;
    }
  }
- for(UIView *child in v.subviews)HideCells(child,apps);
+ for(UIView *child in v.subviews)HideCells(child,apps,openedOnly);
 }
 static UIImage *Icon(NSString *bundle) {
  SEL s=NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
@@ -97,15 +110,15 @@ static UIViewController *StockOwner(UIView *view,NSString *bundle,NSString *key)
  }
  return nil;
 }
-static void InvokeStockTap(UIView *view,UIViewController *owner){
- if(!owner||!view||!view.window)return;
+static BOOL InvokeStockTap(UIView *view,UIViewController *owner){
+ if(!owner||!view||!view.window)return NO;
  // Invoke the stock notification action observed in v0.2.13.
  // Leave authentication and app routing to SpringBoard.
  SEL sel=NSSelectorFromString(@"_executeDefaultAction:");
  NSMethodSignature *sig=[owner methodSignatureForSelector:sel];
- if(!sig||sig.numberOfArguments!=3||sig.methodReturnType[0]!='v'||[sig getArgumentTypeAtIndex:2][0]!='B')return;
- @try { ((void(*)(id,SEL,BOOL))objc_msgSend)(owner,sel,YES); }
- @catch(NSException *e){ (void)e; }
+ if(!sig||sig.numberOfArguments!=3||sig.methodReturnType[0]!='v'||[sig getArgumentTypeAtIndex:2][0]!='B')return NO;
+ @try { ((void(*)(id,SEL,BOOL))objc_msgSend)(owner,sel,YES); return YES; }
+ @catch(NSException *e){ (void)e; return NO; }
 }
 @interface ANTarget:NSObject
 -(void)tap:(UIButton *)sender;
@@ -118,7 +131,7 @@ static ANTarget *target;
  NSString *latest=nil; double newest=-1;
  for(NSString *key in pending){
    NSDictionary *entry=pending[key];
-   if([entry[@"bundle"] isEqualToString:bundle] && [entry[@"time"] doubleValue]>newest){
+   if(!openedRequests[key] && [entry[@"bundle"] isEqualToString:bundle] && [entry[@"time"] doubleValue]>newest){
       latest=key;newest=[entry[@"time"] doubleValue];
    }
  }
@@ -127,18 +140,45 @@ static ANTarget *target;
  UIView *matched=[matchedViews objectForKey:latest];
  UIView *shortLook=FindShortLook(matched);
  UIViewController *owner=StockOwner(shortLook,bundle,latest);
- InvokeStockTap(shortLook,owner);
+ // Snapshot the tapped app's existing requests, not notifications that
+ // might arrive while iOS is authenticating or launching the app.
+ NSMutableDictionary *snapshot=[NSMutableDictionary new];
+ for(NSString *key in pending){
+   if([pending[key][@"bundle"] isEqualToString:bundle])snapshot[key]=bundle;
+ }
+ UIViewController *originalCover=cover;
+ if(InvokeStockTap(shortLook,owner)){
+   NSDictionary *candidate=[snapshot copy];
+   openingRequests=candidate;
+   if(cover!=originalCover)ConfirmOpened(); // The action may dismiss synchronously.
+   else dispatch_after(dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+     if(openingRequests==candidate)openingRequests=nil;
+   });
+   if(!AODActive())Schedule();
+ }
 }
 @end
 static void Render(void) {
  NSUInteger token=++visibilityToken;
  Restore(); [matchedViews removeAllObjects];
- if (!ready || !AODActive() || !Pref(@"Enabled",1,0,1) || !cover.isViewLoaded || !cover.view.window || !list.isViewLoaded || ![list.view isDescendantOfView:cover.view] || !pending.count) {Restore();strip.hidden=YES;return;}
+ if (!ready || !Pref(@"Enabled",1,0,1) || !cover.isViewLoaded || !cover.view.window || !list.isViewLoaded || ![list.view isDescendantOfView:cover.view] || !pending.count) {strip.hidden=YES;return;}
+ // Restore all native cells first, then suppress only the opened app's old
+ // requests. All other stock banners remain interactive on the awake screen.
+ if(openedRequests.count){
+   HideCells(list.view,nil,YES);
+   dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+     if(token==visibilityToken && cover.view.window && list.isViewLoaded && [list.view isDescendantOfView:cover.view])HideCells(list.view,nil,YES);
+   });
+ }
+ if(!AODActive()){strip.hidden=YES;return;}
  NSMutableOrderedSet *apps=[NSMutableOrderedSet orderedSet];
- for (NSDictionary *entry in pending.allValues) {
- if ([NSDate.date timeIntervalSince1970]-[entry[@"time"] doubleValue]<Pref(@"Delay",10,1,60)){Restore();strip.hidden=YES;return;}
+ for (NSString *key in pending) {
+ if(openedRequests[key])continue;
+ NSDictionary *entry=pending[key];
+ if ([NSDate.date timeIntervalSince1970]-[entry[@"time"] doubleValue]<Pref(@"Delay",10,1,60)){strip.hidden=YES;return;}
  [apps addObject:entry[@"bundle"]];
  }
+ if(!apps.count){strip.hidden=YES;return;}
  if (!strip || strip.superview!=cover.view) {
  [strip removeFromSuperview];strip=[[UIStackView alloc]init];strip.axis=UILayoutConstraintAxisHorizontal;strip.spacing=8;strip.alignment=UIStackViewAlignmentCenter;
  strip.translatesAutoresizingMaskIntoConstraints=NO;[cover.view addSubview:strip];
@@ -164,7 +204,7 @@ static void Render(void) {
    if(!Pref(@"HideBanners",1,0,1))return;
    NSMutableSet *shown=[NSMutableSet set];
    for(UIView *b in strip.arrangedSubviews)if(b.accessibilityLabel)[shown addObject:b.accessibilityLabel];
-   HideCells(list.view,shown);
+   HideCells(list.view,shown,NO);
    // Fail open if the overlay is no longer visible after hiding the cells.
    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
      if(token!=visibilityToken)return;
@@ -183,13 +223,13 @@ static void Record(id r,BOOL remove){
  NSString *key=Str(r,@"notificationIdentifier")?:Str(r,@"identifier")?:Str(r,@"notificationID");
  NSString *bundle=Str(r,@"sectionIdentifier")?:Str(r,@"sectionID");
  if(!key.length||(!remove&&!bundle.length))return;
- dispatch_async(dispatch_get_main_queue(),^{if(remove)[pending removeObjectForKey:key];else {pending[key]=@{@"bundle":bundle,@"time":@([NSDate.date timeIntervalSince1970])};}Schedule();});
+ dispatch_async(dispatch_get_main_queue(),^{if(remove){[pending removeObjectForKey:key];[openedRequests removeObjectForKey:key];}else {pending[key]=@{@"bundle":bundle,@"time":@([NSDate.date timeIntervalSince1970])};}Schedule();});
 }
 static void (*origInsert)(id,SEL,id),(*origRemove)(id,SEL,id),(*origAppear)(id,SEL,BOOL),(*origDisappear)(id,SEL,BOOL);
 static void Insert(id self,SEL cmd,id r){origInsert(self,cmd,r);dispatch_async(dispatch_get_main_queue(),^{list=self;});Record(r,NO);}
 static void Remove(id self,SEL cmd,id r){origRemove(self,cmd,r);Record(r,YES);}
 static void Appear(id self,SEL cmd,BOOL a){origAppear(self,cmd,a);cover=self;Schedule();}
-static void Disappear(id self,SEL cmd,BOOL a){if(cover==self){visibilityToken++;Restore();strip.hidden=YES;cover=nil;generation++;}origDisappear(self,cmd,a);}
+static void Disappear(id self,SEL cmd,BOOL a){if(cover==self){ConfirmOpened();visibilityToken++;Restore();strip.hidden=YES;cover=nil;generation++;}origDisappear(self,cmd,a);}
 static void (*origBacklight)(id,SEL,NSInteger,NSInteger);
 static void BacklightWillTransition(id self,SEL cmd,NSInteger state,NSInteger source){
  origBacklight(self,cmd,state,source);
@@ -198,7 +238,18 @@ static void BacklightWillTransition(id self,SEL cmd,NSInteger state,NSInteger so
  void (^update)(void)=^{
    BOOL changed=!backlightKnown || backlightState!=state;
    backlightKnown=YES;backlightState=state;
-   if(changed)Schedule(); // Render restores cell alpha and cancels deferred hiding.
+   if(!changed)return;
+   if(state==ANAlwaysOnBacklightState)openingRequests=nil; // A canceled authentication must not hide alerts.
+   if(state!=ANAlwaysOnBacklightState && strip && !strip.hidden){
+     // Cancel outstanding AOD hide jobs immediately, but allow the current
+     // icon touch-up to reach the existing native action during wake.
+     NSUInteger token=++visibilityToken;generation++;
+     BOOL tracking=NO;
+     for(UIButton *button in strip.arrangedSubviews)if(button.isTracking){tracking=YES;break;}
+     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(tracking?350:120)*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+       if(token==visibilityToken)Schedule();
+     });
+   }else Schedule();
  };
  if(NSThread.isMainThread)update();else dispatch_async(dispatch_get_main_queue(),update);
 }
@@ -222,7 +273,7 @@ static BOOL Hook(Class c,SEL s,IMP replacement,IMP *original,char arg){
 __attribute__((constructor)) static void Init(void){
  @autoreleasepool{
  if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
- pending=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];matchedViews=[NSMapTable strongToWeakObjectsMapTable];target=[ANTarget new];
+ pending=[NSMutableDictionary new];openedRequests=[NSMutableDictionary new];hiddenCells=[NSMapTable weakToStrongObjectsMapTable];matchedViews=[NSMapTable strongToWeakObjectsMapTable];target=[ANTarget new];
  Class l=NSClassFromString(@"NCNotificationStructuredListViewController"),c=NSClassFromString(@"CSCoverSheetViewController");
  BOOL a=Hook(l,NSSelectorFromString(@"insertNotificationRequest:"),(IMP)Insert,(IMP *)&origInsert,'@');
  BOOL b=Hook(l,NSSelectorFromString(@"removeNotificationRequest:"),(IMP)Remove,(IMP *)&origRemove,'@');

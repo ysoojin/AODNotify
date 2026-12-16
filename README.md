@@ -11,6 +11,10 @@ AODNotify displays notification app icons only on the Always-On Display after a 
 
 Settings → AODNotify: enable, hide banners, open app on icon tap, horizontal and vertical position, icon size, spacing, and display delay.
 
+## Version 1.0.2
+
+After invoking an icon's stock notification action and observing the cover sheet depart, exclude the already tracked requests for that app from the tweak's icon and banner presentation. Other apps retain normal interactive stock notification banners on the awake lock screen. New request identifiers remain eligible, and no stock notification is deleted by the tweak. An unconfirmed opening is discarded when returning to AOD or after 15 seconds. A brief wake transition grace period allows an in-flight icon tap to finish. Requires device testing, including authentication cancellation and notification-cell reuse.
+
 ## Version 1.0.1
 
 Show icons only in the AOD backlight state. Restore stock notification cell visibility as soon as the display leaves AOD, cancel delayed icon-hiding work, and retain pending notifications so icons can return on the next AOD entry. The existing stock icon action is unchanged. If the backlight hook is unavailable, leave native notifications visible. Requires iOS 17.0 device confirmation of the private backlight-state mapping and transition callback.
